@@ -1,0 +1,45 @@
+name: Windows desktop
+on:
+  workflow_dispatch:
+  push:
+    branches: ["arena/**"]
+    paths:
+      - "src/**"
+      - "frontend/**"
+      - "packaging/**"
+      - "pyproject.toml"
+      - ".github/workflows/windows.yml"
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install CPU runtime
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[desktop]"
+          pip install pyinstaller
+      - name: Build frontend
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+      - name: Build portable executable
+        run: pyinstaller --noconfirm packaging/myst.spec
+      - name: Verify packaged executable
+        run: |
+          if (!(Test-Path dist/Myst/Myst.exe)) { throw "Myst.exe missing" }
+          if (!(Test-Path dist/Myst/_internal/myst/server/static/index.html)) { throw "UI assets missing" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Myst-Windows-x64-CPU
+          path: dist/Myst/
+          compression-level: 6
+          if-no-files-found: error

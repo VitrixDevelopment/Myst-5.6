@@ -1,0 +1,23 @@
+{
+  "train_files": ["data/processed/train.bin"],
+  "eval_files": ["data/processed/eval.bin"],
+  "output_dir": "runs/myst-1b-pretrain",
+  "mode": "pretrain",
+  "backend": "native",
+  "tokenizer_dir": "data/tokenizer",
+  "preset": "1b",
+  "sequence_length": 2048,
+  "max_steps": 15000,
+  "micro_batch_size": 1,
+  "gradient_accumulation_steps": 16,
+  "learning_rate": 0.0003,
+  "warmup_steps": 200,
+  "save_every": 250,
+  "eval_every": 250,
+  "log_every": 10,
+  "max_eval_batches": 8,
+  "attn_backend": "sdpa",
+  "gradient_checkpointing": true,
+  "device": "auto",
+  "precision": "auto"
+}

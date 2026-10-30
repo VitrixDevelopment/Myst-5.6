@@ -1,0 +1,10 @@
+# Public repositories proposed for the starter code curriculum.
+# Collection still requires --accept-licenses and records the detected SPDX license.
+# Repository-level detection is not a substitute for a per-file legal audit.
+pallets/click
+psf/requests
+fastapi/fastapi
+pytest-dev/pytest
+django/django
+numpy/numpy
+pandas-dev/pandas
