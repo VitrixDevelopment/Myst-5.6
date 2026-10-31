@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "myst-local"
+version = "0.1.0"
+description = "A from-scratch, local-first 1B coding and reasoning model and desktop workbench"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "Apache-2.0"
+dependencies = [
+  "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pydantic>=2.8,<3",
+  "safetensors>=0.4.5,<1", "tokenizers>=0.21,<0.23", "numpy>=1.26,<3",
+  "psutil>=5.9,<8", "filelock>=3.13,<5", "pyyaml>=6,<7",
+]
+
+[project.optional-dependencies]
+# Install the CPU wheel first; see scripts/setup_windows.ps1.
+ml = ["torch>=2.8,<2.10"]
+gpu = [
+  "torch>=2.8,<2.10", "transformers>=4.51,<5", "peft>=0.15,<0.19",
+  "accelerate>=1.5,<2", "bitsandbytes>=0.45,<0.49", "datasets>=3.5,<5",
+]
+# FlashAttention is a separate, platform-dependent build, not a silent fallback.
+flash = ["flash-attn>=2.7,<3"]
+# Deliberately isolated: Unsloth pins its own ML stack. See docs/ACCELERATION.md.
+unsloth = ["unsloth>=2025.5"]
+desktop = ["pywebview>=5.4,<7"]
+dev = ["pytest>=8,<10", "httpx>=0.27,<1", "ruff>=0.9,<1", "build>=1.2,<2"]
+
+[project.scripts]
+myst = "myst.cli:main"
+myst-desktop = "myst.desktop:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"myst.server" = ["static/**/*"]
+"myst" = ["recipes/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = ["gpu: requires a supported NVIDIA GPU", "slow: longer training test"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+exclude = [".venv", "frontend", "src/myst/server/static"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]

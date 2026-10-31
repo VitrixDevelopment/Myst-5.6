@@ -1,0 +1,23 @@
+{
+  "train_files": ["data/processed/gsm8k/gsm8k_train.jsonl"],
+  "eval_files": ["data/processed/gsm8k/gsm8k_eval.jsonl"],
+  "output_dir": "runs/myst-1b-qlora",
+  "mode": "sft",
+  "backend": "qlora",
+  "base_checkpoint": "runs/myst-1b-pretrain/best",
+  "sequence_length": 2048,
+  "max_steps": 1000,
+  "micro_batch_size": 1,
+  "gradient_accumulation_steps": 8,
+  "learning_rate": 0.0002,
+  "warmup_steps": 50,
+  "lora_rank": 32,
+  "lora_alpha": 64,
+  "lora_dropout": 0.05,
+  "save_every": 100,
+  "eval_every": 100,
+  "attn_backend": "sdpa",
+  "gradient_checkpointing": true,
+  "device": "cuda",
+  "precision": "auto"
+}

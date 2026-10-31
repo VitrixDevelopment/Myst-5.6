@@ -1,0 +1,27 @@
+{
+  "name": "Myst-1B",
+  "status": "architecture-and-training-recipe-not-pretrained-weights",
+  "architecture": {
+    "vocab_size": 32768,
+    "hidden_size": 2048,
+    "num_hidden_layers": 24,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 4,
+    "intermediate_size": 4608,
+    "max_position_embeddings": 4096
+  },
+  "curriculum": {
+    "code": "Public GitHub repositories pinned to commits; MIT/Apache-2.0/BSD allowlist",
+    "reasoning": "GSM8K train split only; official test split reserved for evaluation",
+    "scale_before_release": "Add audited, diverse, permissively licensed code, mathematics, technical text and instruction data. This starter corpus is insufficient for competitive pretraining.",
+    "target_tokens_budget": 30000000000,
+    "token_budget_is_a_plan_not_observed_training": true
+  },
+  "stages": [
+    {"name": "prepare", "command": "myst data gsm8k --accept-mit && myst data github --accept-licenses"},
+    {"name": "tokenizer-and-pretrain-pack", "command": "myst data prepare && myst tokenize-data"},
+    {"name": "pretrain", "backend": "native", "precision": "bf16", "gradient_checkpointing": true},
+    {"name": "instruction-tune", "backend": "qlora", "lora_rank": 32, "lora_alpha": 64},
+    {"name": "evaluate-and-review", "promotion": "manual after heldout evaluation"}
+  ]
+}
