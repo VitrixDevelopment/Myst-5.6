@@ -2,10 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
-  Activity, AlertTriangle, ArrowUp, BookOpen, BrainCircuit, Boxes, Check, ChevronDown,
-  Code2, Copy, Cpu, Database, FlaskConical, Gauge, HardDrive, Layers3, Loader2,
-  MessageSquare, Pause, Play, Plus, RefreshCw, Settings, ShieldCheck, Sparkles, Square,
-  Trash2, X, Zap,
+  Activity, AlertTriangle, ArrowUp, BookOpen, BrainCircuit, Boxes, Check, CheckCircle2,
+  ChevronDown, Cloud, Code2, Copy, Cpu, Database, Eye, EyeOff, FlaskConical, Gauge,
+  Globe2, HardDrive, Info, KeyRound, Layers3, Loader2, Maximize2, MessageSquare, Minus,
+  Pause, Play, PlugZap, Plus, RefreshCw, Settings, ShieldCheck, Sparkles, Square, Trash2,
+  Wrench, X, Zap,
 } from 'lucide-react';
 import { accumulateToken, api, streamChat, stripWorkbenchBlocks } from './api';
 import SceneCanvas from './SceneCanvas';
@@ -60,16 +61,38 @@ function CodeBlock({ children, className }) {
   </div>;
 }
 
-function Message({ message, phase, onOpenScene }) {
+function ToolTrace({ events = [], results = [], active = false }) {
+  const items = events.length ? events : results.map((result, index) => ({
+    type: 'result', id: result.tool_call_id || index, name: result.name,
+    status: result.status, result,
+  }));
+  if (!items.length) return null;
+  return <div className={cx('tool-trace', active && 'tool-trace-active')} aria-live="polite">
+    <div className="tool-trace-head"><Wrench size={13}/><span>Automatic tool activity</span><span className="tool-live-dot"/></div>
+    <div className="tool-trace-list">{items.slice(-8).map((item, index) => <div className="tool-trace-item" key={`${item.id || item.type}-${index}`}>
+      <span className={cx('tool-status-icon', `tool-${item.status || 'running'}`)}>
+        {item.status === 'passed' ? <CheckCircle2 size={13}/> : item.status === 'failed' ? <AlertTriangle size={13}/> : <Loader2 size={13} className={item.status ? '' : 'spin'}/>}
+      </span>
+      <div><strong>{item.name || (item.type === 'round' ? `Model step ${(item.round ?? 0) + 1}` : 'Tool step')}</strong>
+        <span>{item.type === 'round' ? `${item.tools_offered ?? 0} tools offered` : item.status || 'Waiting for result'}</span>
+        {item.result && <pre>{JSON.stringify(item.result, null, 2).slice(0, 1800)}</pre>}
+      </div>
+    </div>)}</div>
+  </div>;
+}
+
+function Message({ message, phase, onOpenScene, toolActivity = [] }) {
   const isUser = message.role === 'user';
   const content = isUser ? message.content : stripWorkbenchBlocks(message.content);
   const report = message.metrics?.verification;
   return <div className={cx('message', isUser && 'message-user')}>
     <div className={cx('avatar', isUser ? 'avatar-user' : 'avatar-myst')}>{isUser ? 'Y' : <Logo size={18}/>}</div>
     <div className="message-body">
-      <div className="message-meta"><strong>{isUser ? 'You' : 'Myst'}</strong>{message.metrics?.tokens_per_second != null && <span>{message.metrics.tokens_per_second.toFixed(1)} tok/s</span>}{message.streaming && <span className="message-phase">{phase === 'verifying' ? 'Running Python checks…' : phase === 'stopping' ? 'Stopping safely…' : 'Reasoning locally…'}</span>}</div>
+      <div className="message-meta"><strong>{isUser ? 'You' : 'Myst'}</strong>{message.metrics?.tokens_per_second != null && <span>{message.metrics.tokens_per_second.toFixed(1)} tok/s</span>}{message.streaming && <span className="message-phase">{phase === 'verifying' ? 'Running verification…' : phase === 'tools' ? 'Running approved tools…' : phase === 'stopping' ? 'Stopping safely…' : 'Working through each step…'}</span>}</div>
       {isUser ? <p className="user-text">{content}</p> : <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ code: CodeBlock }}>{content || (message.streaming ? '…' : '')}</ReactMarkdown></div>}
-      {message.streaming && <div className="thinking">{phase === 'verifying' ? <FlaskConical size={14}/> : <Loader2 size={14} className="spin"/>}{phase === 'verifying' ? 'Executing appropriate Python checks before marking this response complete.' : 'Streaming locally. Verification runs after generation.'}</div>}
+      {message.streaming && <div className="thinking">{phase === 'verifying' ? <FlaskConical size={14}/> : phase === 'tools' ? <Wrench size={14}/> : <Loader2 size={14} className="spin"/>}{phase === 'verifying' ? 'Checking the final response before marking it complete.' : phase === 'tools' ? 'Validated tool results are returned to the model automatically.' : 'Each model step is streamed; tool schemas travel with every step.'}</div>}
+      {!isUser && <ToolTrace events={message.streaming ? toolActivity : []} results={message.metrics?.tool_results || []} active={message.streaming}/>}
+      {message.metrics?.warning && <div className="warning-note compact">{message.metrics.warning}</div>}
       {!message.streaming && report && <VerificationPanel report={report} onOpenScene={onOpenScene}/>}
       {message.metrics?.partial && <div className="error-note">This is a partial response: {message.metrics.error}</div>}
     </div>
@@ -77,10 +100,10 @@ function Message({ message, phase, onOpenScene }) {
 }
 
 const STARTERS = [
-  { icon: Code2, title: 'Code with real tests', text: 'Write a Python function that debounces calls and include test_* functions for normal and edge cases.', mode: 'code' },
-  { icon: BrainCircuit, title: 'Reason + verify', text: 'A tank fills in 6 hours and drains in 9 hours. Solve it with an independent arithmetic check.', mode: 'reasoning' },
-  { icon: Boxes, title: 'Visualize in 3D', text: 'Visualize a damped radial wave as a 3D surface with a concise explanation.', mode: 'scene' },
-  { icon: BookOpen, title: 'Understand a concept', text: 'Explain grouped-query attention and why it helps small local models.', mode: 'auto' },
+  { icon: Code2, title: 'Test a function', text: 'Write a Python function that debounces calls and include test_* functions for normal and edge cases.', mode: 'code' },
+  { icon: BrainCircuit, title: 'Check the arithmetic', text: 'A tank fills in 6 hours and drains in 9 hours. Solve it with an independent arithmetic check.', mode: 'reasoning' },
+  { icon: Boxes, title: 'Build a scene', text: 'Visualize a damped radial wave as a 3D surface with a concise explanation.', mode: 'scene' },
+  { icon: BookOpen, title: 'Explain a concept', text: 'Explain grouped-query attention and why it helps small local models.', mode: 'auto' },
 ];
 const MODES = [
   { id: 'auto', label: 'Auto', icon: Sparkles },
@@ -88,6 +111,28 @@ const MODES = [
   { id: 'code', label: 'Code + tests', icon: Code2 },
   { id: 'scene', label: '3D scene', icon: Boxes },
 ];
+
+function WindowControls() {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    const detect = () => {
+      if (mounted) setAvailable(typeof window !== 'undefined' && !!window.pywebview?.api);
+    };
+    detect();
+    const timer = setInterval(detect, 500);
+    return () => { mounted = false; clearInterval(timer); };
+  }, []);
+  if (!available) return null;
+  const call = method => {
+    try { window.pywebview.api[method]()?.catch?.(() => {}); } catch { /* Native bridge is unavailable during shutdown. */ }
+  };
+  return <div className="window-controls" aria-label="Window controls">
+    <button onClick={() => call('minimize')} aria-label="Minimize"><Minus size={14}/></button>
+    <button onClick={() => call('toggle_maximize')} aria-label="Maximize or restore"><Maximize2 size={13}/></button>
+    <button className="window-close" onClick={() => call('close')} aria-label="Close"><X size={14}/></button>
+  </div>;
+}
 
 export default function App() {
   const [page, setPage] = useState('chat');
@@ -105,6 +150,9 @@ export default function App() {
   const [jobs, setJobs] = useState([]);
   const [evaluations, setEvaluations] = useState([]);
   const [settings, setSettings] = useState({});
+  const [provider, setProvider] = useState({ kind: 'local', configured: true, active: false, auto_tools: true });
+  const [tools, setTools] = useState({ definitions: [], auto_run: false, recent_calls: [] });
+  const [toolActivity, setToolActivity] = useState([]);
   const [showJob, setShowJob] = useState(false);
   const [preview, setPreview] = useState(null);
   const [sceneInitial, setSceneInitial] = useState(null);
@@ -113,12 +161,17 @@ export default function App() {
   const busyRef = useRef(false);
   const activeIdRef = useRef(null);
   const generationRef = useRef(null);
+  const apiActive = provider.kind === 'openai_compatible' && provider.configured;
+  const modelReady = model.loaded || apiActive;
+  const activeModelName = apiActive ? provider.model : model.loaded ? 'Myst' : 'No model loaded';
 
   const refresh = useCallback(async () => {
-    const [m, s, c, j, e, st] = await Promise.all([
+    const [m, s, c, j, e, st, p, t] = await Promise.all([
       api('/model'), api('/system'), api('/conversations'), api('/jobs'), api('/evaluations'), api('/settings'),
+      api('/provider'), api('/tools'),
     ]);
     setModel(m); setSystem(s); setConversations(c); setJobs(j); setEvaluations(e); setSettings(st);
+    setProvider(p); setTools(t);
   }, []);
 
   useEffect(() => { refresh().catch(cause => setError(cause.message)); }, [refresh]);
@@ -131,6 +184,7 @@ export default function App() {
     const timer = setInterval(() => {
       api('/system').then(setSystem).catch(() => {}); api('/jobs').then(setJobs).catch(() => {});
       api('/model').then(setModel).catch(() => {}); api('/evaluations').then(setEvaluations).catch(() => {});
+      api('/provider').then(setProvider).catch(() => {}); api('/tools').then(setTools).catch(() => {});
     }, 4000);
     return () => clearInterval(timer);
   }, []);
@@ -169,8 +223,8 @@ export default function App() {
     text = text.trim();
     const requestMode = modeOverride || mode;
     if (!text || busyRef.current) return;
-    if (!model.loaded) { setShowModel(true); return; }
-    busyRef.current = true; setBusy(true); setPhase('generating'); setError(''); setInput('');
+    if (!modelReady) { setShowModel(true); return; }
+    busyRef.current = true; setBusy(true); setPhase('generating'); setError(''); setInput(''); setToolActivity([]);
     if (modeOverride) setMode(modeOverride);
     let id = activeIdRef.current;
     const updateLast = updater => setMessages(previous => {
@@ -189,6 +243,19 @@ export default function App() {
         if (event.event === 'token') {
           setPhase('generating');
           updateLast(last => ({ ...last, content: accumulateToken(last.content, event) }));
+        } else if (event.event === 'tool_round') {
+          setPhase('tools');
+          setToolActivity(previous => [...previous, { type: 'round', id: `round-${event.round}`, ...event }]);
+        } else if (event.event === 'tool_calls') {
+          setPhase('tools');
+          setToolActivity(previous => [...previous, ...event.tool_calls.map((call, index) => ({
+            type: 'call', id: call.id || index, name: call.function?.name, status: 'running', round: event.round,
+          }))]);
+        } else if (event.event === 'tool_result') {
+          setPhase('tools');
+          setToolActivity(previous => [...previous, { type: 'result', ...event }]);
+        } else if (event.event === 'tool_limit') {
+          setToolActivity(previous => [...previous, { type: 'limit', id: `limit-${event.round}`, name: 'Tool limit', status: 'failed', result: { error: event.detail } }]);
         } else if (event.event === 'verifying') {
           setPhase('verifying');
         } else if (event.event === 'done') {
@@ -227,7 +294,7 @@ export default function App() {
 
   return <div className="app">
     <aside className="sidebar">
-      <div className="brand"><Logo/><span>Myst</span><Badge tone="quiet">local</Badge></div>
+      <div className="brand"><Logo/><span>Myst</span><Badge tone="quiet">{apiActive ? 'api' : 'local'}</Badge></div>
       <button className="new-chat" onClick={newChat}><Plus size={17}/> New chat</button>
       <nav className="nav">{nav.map(item => <button key={item.id} className={cx('nav-item', page === item.id && 'active')} onClick={() => navigate(item.id)}>
         <item.icon size={17}/><span>{item.label}</span>{item.id === 'training' && jobs.some(job => job.status === 'running') && <span className="dot"/>}
@@ -239,17 +306,17 @@ export default function App() {
         </div>)}</div>
       <div className="sidebar-footer">
         <div className="device"><Cpu size={16}/><div><strong>{system.gpu_name || (system.torch_installed ? 'CPU device' : 'Runtime not installed')}</strong><span>{system.cuda ? `${fmt(system.vram_free_gb)} GB VRAM free` : system.torch_installed ? `${fmt(system.ram_available_gb)} GB RAM available` : 'Install PyTorch to begin'}</span></div></div>
-        <div className="privacy"><ShieldCheck size={13}/> On-device · no telemetry</div>
+        <div className="privacy">{apiActive ? <Cloud size={13}/> : <ShieldCheck size={13}/>} {apiActive ? 'API connected · messages leave device' : 'On-device · no telemetry'}</div>
       </div>
     </aside>
 
     <main className="main">
       <header className="topbar">
         <button className="model-selector" onClick={() => setShowModel(true)}>
-          <span className={cx('status-dot', model.loaded && 'online')}/><span>{model.loaded ? 'Myst' : 'No model loaded'}</span>
-          {model.loaded && <Badge tone={model.status === 'untrained' ? 'warn' : 'quiet'}>{model.status}</Badge>}<ChevronDown size={15}/>
+          <span className={cx('status-dot', modelReady && 'online')}/><span>{activeModelName}</span>
+          {modelReady && <Badge tone={!apiActive && model.status === 'untrained' ? 'warn' : 'quiet'}>{apiActive ? 'API' : model.status}</Badge>}<ChevronDown size={15}/>
         </button>
-        <div className="topbar-right"><Badge tone="quiet"><HardDrive size={12}/> {model.loaded ? `${model.quantization} · ${model.device}` : 'offline-first'}</Badge><button className="icon-btn" onClick={() => refresh().catch(cause => setError(cause.message))} aria-label="Refresh"><RefreshCw size={16}/></button></div>
+        <div className="topbar-right"><Badge tone="quiet">{apiActive ? <Globe2 size={12}/> : <HardDrive size={12}/>} {apiActive ? 'OpenAI-compatible' : model.loaded ? `${model.quantization} · ${model.device}` : 'offline-first'}</Badge><button className="icon-btn" onClick={() => refresh().catch(cause => setError(cause.message))} aria-label="Refresh"><RefreshCw size={16}/></button><WindowControls/></div>
       </header>
       {error && <div className="error-banner"><span>{error}</span><button className="icon-btn tiny" onClick={() => setError('')} aria-label="Dismiss error"><X size={14}/></button></div>}
 
@@ -257,25 +324,25 @@ export default function App() {
         <div className="chat-scroll">
           {messages.length === 0 ? <div className="welcome">
             <div className="welcome-hero">
-              <div className="welcome-copy"><div className="welcome-mark"><Logo size={40}/></div><div className="eyebrow"><FlaskConical size={14}/> LOCAL REASONING WORKSPACE</div><h1>Think clearly.<br/><span>See ideas in 3D.</span></h1><p>Myst runs on your computer, checks every response with appropriate Python tests, and turns validated reasoning into interactive geometry.</p>
-                <div className="welcome-actions">{!model.loaded && <button className="primary" onClick={() => setShowModel(true)}><Layers3 size={16}/> Set up model</button>}<button className="secondary" onClick={() => navigate('scene')}><Boxes size={16}/> Explore 3D Lab</button></div>
+              <div className="welcome-copy"><div className="welcome-mark"><Logo size={40}/></div><div className="eyebrow"><FlaskConical size={14}/> {apiActive ? 'CONNECTED REASONING WORKSPACE' : 'LOCAL REASONING WORKSPACE'}</div><h1>Make the next step<br/><span>inspectable.</span></h1><p>{apiActive ? 'Myst connects your chosen model to bounded verification tools, returns each result automatically, and turns validated reasoning into interactive geometry.' : 'Myst runs on your computer, checks every response with appropriate Python tests, and turns validated reasoning into interactive geometry.'}</p>
+                <div className="welcome-actions">{!modelReady && <button className="primary" onClick={() => setShowModel(true)}><Layers3 size={16}/> Set up model</button>}<button className="secondary" onClick={() => navigate('scene')}><Boxes size={16}/> Explore 3D Lab</button></div>
                 {model.warning && <div className="warning-note">{model.warning}</div>}
               </div>
               <div className="welcome-visual">{preview ? <SceneCanvas report={preview} compact/> : <div className="scene-fallback"><Loader2 size={24} className="spin"/><span>Loading Python-validated geometry…</span></div>}<div className="preview-caption"><span><span className="status-dot online"/> Live 3D · Python validated</span><span>3,528 triangles</span></div></div>
             </div>
-            <div className="starters">{STARTERS.map(starter => <button key={starter.title} className="starter" onClick={() => send(starter.text, starter.mode)} disabled={!model.loaded || busy}>
+            <div className="starters">{STARTERS.map(starter => <button key={starter.title} className="starter" onClick={() => send(starter.text, starter.mode)} disabled={!modelReady || busy}>
               <starter.icon size={18}/><strong>{starter.title}</strong><span>{starter.text}</span><small>{MODES.find(item => item.id === starter.mode)?.label} →</small>
             </button>)}</div>
-          </div> : <div className="messages">{messages.map((message, index) => <Message key={message.id || index} message={message} phase={phase} onOpenScene={openScene}/>)}<div ref={bottomRef}/></div>}
+          </div> : <div className="messages">{messages.map((message, index) => <Message key={message.id || index} message={message} phase={phase} toolActivity={index === messages.length - 1 ? toolActivity : []} onOpenScene={openScene}/>)}<div ref={bottomRef}/></div>}
         </div>
         <div className="composer-wrap">
           {model.warning && messages.length > 0 && <div className="warning-note compact">{model.warning}</div>}
-          <div className="mode-tabs" role="group" aria-label="Request verification mode">{MODES.map(item => <button type="button" key={item.id} className={mode === item.id ? 'active' : ''} onClick={() => setMode(item.id)} disabled={busy}><item.icon size={13}/>{item.label}</button>)}</div>
+          <div className="composer-tools"><div className="mode-tabs" role="group" aria-label="Request verification mode">{MODES.map(item => <button type="button" key={item.id} className={mode === item.id ? 'active' : ''} onClick={() => setMode(item.id)} disabled={busy}><item.icon size={13}/>{item.label}</button>)}</div><button type="button" className={cx('tool-pill', tools.auto_run && 'enabled')} onClick={() => setShowModel(true)} title="Configure model and automatic tools"><Wrench size={12}/>{tools.auto_run ? 'Auto tools' : 'Tools off'}</button></div>
           <form className="composer" onSubmit={event => { event.preventDefault(); send(); }}>
-            <textarea value={input} onChange={event => setInput(event.target.value)} placeholder={model.loaded ? 'Ask for reasoning, tested Python, or a validated 3D scene…' : 'Load a model to start chatting, or explore the 3D Lab…'} rows={1}
-              onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } }} disabled={!model.loaded || busy}/>
-            <div className="composer-bottom"><span><ShieldCheck size={13}/> Python-checked · stays on this device</span>
-              {busy ? <button type="button" className="send stop" onClick={stop} aria-label="Stop"><Square size={15}/></button> : <button type="submit" className="send" disabled={!input.trim() || !model.loaded} aria-label="Send"><ArrowUp size={17}/></button>}
+            <textarea value={input} onChange={event => setInput(event.target.value)} placeholder={modelReady ? 'Ask for reasoning, tested Python, or a validated 3D scene…' : 'Connect a model API or load a checkpoint to start chatting…'} rows={1}
+              onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } }} disabled={!modelReady || busy}/>
+            <div className="composer-bottom"><span>{apiActive ? <Cloud size={13}/> : <ShieldCheck size={13}/>} {apiActive ? 'API connected · prompts and tool results leave this device' : 'Python-checked · stays on this device'}</span>
+              {busy ? <button type="button" className="send stop" onClick={stop} aria-label="Stop"><Square size={15}/></button> : <button type="submit" className="send" disabled={!input.trim() || !modelReady} aria-label="Send"><ArrowUp size={17}/></button>}
             </div>
           </form>
           <p className="footnote">Myst can make mistakes. Reports distinguish executed tests from structural checks. {settings.generated_python_consent ? 'Generated Python execution is opt-in and restricted; it is not a hostile-code sandbox.' : 'Generated Python behavior stays unverified until you explicitly opt in within Settings.'}</p>
@@ -284,37 +351,107 @@ export default function App() {
       {page === 'scene' && <SceneLab initialReport={sceneInitial}/>}
       {page === 'training' && <TrainingPage jobs={jobs} system={system} settings={settings} onNew={() => setShowJob(true)} onRefresh={refresh}/>}
       {page === 'evaluations' && <EvaluationsPage evaluations={evaluations} onRefresh={refresh}/>}
-      {page === 'settings' && <SettingsPage settings={settings} setSettings={setSettings} system={system}/>}
+      {page === 'settings' && <SettingsPage settings={settings} setSettings={setSettings} system={system} provider={provider} tools={tools}/>}
     </main>
     <nav className="mobile-nav">{nav.map(item => <button key={item.id} className={page === item.id ? 'active' : ''} onClick={() => navigate(item.id)} aria-label={item.label}><item.icon size={18}/><span>{item.label}</span></button>)}</nav>
-    {showModel && <ModelModal model={model} onClose={() => setShowModel(false)} onLoaded={loaded => { setModel(loaded); setShowModel(false); refresh(); }}/>}
+    {showModel && <ModelModal model={model} provider={provider} tools={tools} onClose={() => setShowModel(false)} onProvider={saved => { setProvider(saved); refresh(); }} onLoaded={loaded => { setModel(loaded); setShowModel(false); refresh(); }}/>}
     {showJob && <JobModal onClose={() => setShowJob(false)} onCreated={() => { setShowJob(false); setPage('training'); refresh(); }}/>}
   </div>;
 }
 
-function ModelModal({ model, onClose, onLoaded }) {
+function ModelModal({ model, provider, tools, onClose, onLoaded, onProvider }) {
+  const [tab, setTab] = useState(provider.kind === 'openai_compatible' ? 'api' : 'local');
   const [path, setPath] = useState(model.path || '');
   const [device, setDevice] = useState('auto');
   const [quantization, setQuantization] = useState('auto');
   const [attention, setAttention] = useState('sdpa');
+  const [baseUrl, setBaseUrl] = useState(provider.base_url || '');
+  const [modelId, setModelId] = useState(provider.model || '');
+  const [apiKey, setApiKey] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [clearKey, setClearKey] = useState(false);
+  const [stream, setStream] = useState(provider.stream !== false);
+  const [autoTools, setAutoTools] = useState(provider.auto_tools !== false);
+  const [localProtocol, setLocalProtocol] = useState(!!provider.local_tool_protocol);
+  const [maxRounds, setMaxRounds] = useState(provider.max_tool_rounds || 4);
   const [loading, setLoading] = useState(false);
+  const [savingProvider, setSavingProvider] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState(null);
   const [error, setError] = useState('');
+
   const load = async () => {
     setLoading(true); setError('');
     try { onLoaded(await api('/model/load', { method: 'POST', body: JSON.stringify({ path, device, quantization, attention }) })); }
     catch (cause) { setError(cause.message); } finally { setLoading(false); }
   };
-  return <Modal title="Model setup" onClose={onClose}>
-    <p className="muted">Load a local Myst checkpoint directory containing <code>config.json</code>, <code>model.safetensors</code> and tokenizer files. No weights are downloaded automatically.</p>
-    <label>Checkpoint directory<input value={path} onChange={event => setPath(event.target.value)} placeholder="C:\\Models\\myst-1b\\best"/></label>
-    <div className="grid-3">
-      <label>Device<select value={device} onChange={event => setDevice(event.target.value)}><option value="auto">Auto</option><option value="cuda">CUDA</option><option value="cpu">CPU</option></select></label>
-      <label>Precision<select value={quantization} onChange={event => setQuantization(event.target.value)}><option value="auto">Auto</option><option value="4bit">4-bit CUDA</option><option value="int8">Int8 CPU</option><option value="none">Unquantized</option></select></label>
-      <label>Attention<select value={attention} onChange={event => setAttention(event.target.value)}><option value="sdpa">PyTorch SDPA</option><option value="flash_attention_2">FlashAttention-2</option></select></label>
+  const providerPayload = () => ({
+    kind: 'openai_compatible', base_url: baseUrl, model: modelId, stream,
+    auto_tools: autoTools, local_tool_protocol: localProtocol,
+    max_tool_rounds: Number(maxRounds), timeout_seconds: provider.timeout_seconds || 45,
+    ...(apiKey ? { api_key: apiKey } : clearKey ? { clear_api_key: true } : {}),
+  });
+  const saveProvider = async () => {
+    setSavingProvider(true); setError(''); setTestResult(null);
+    try {
+      const saved = await api('/provider', { method: 'PUT', body: JSON.stringify(providerPayload()) });
+      onProvider(saved); setApiKey(''); setClearKey(false);
+      return saved;
+    } catch (cause) { setError(cause.message); return null; }
+    finally { setSavingProvider(false); }
+  };
+  const testProvider = async () => {
+    const saved = await saveProvider();
+    if (!saved) return;
+    setTesting(true); setError('');
+    try { setTestResult(await api('/provider/test', { method: 'POST' })); }
+    catch (cause) { setError(cause.message); }
+    finally { setTesting(false); }
+  };
+  const useLocal = async () => {
+    setSavingProvider(true); setError('');
+    try {
+      const saved = await api('/provider', { method: 'PUT', body: JSON.stringify({
+        kind: 'local', auto_tools: autoTools, local_tool_protocol: localProtocol, max_tool_rounds: Number(maxRounds),
+      }) });
+      onProvider(saved); setTab('local');
+    } catch (cause) { setError(cause.message); }
+    finally { setSavingProvider(false); }
+  };
+
+  return <Modal title="Model & tools" onClose={onClose} wide>
+    <div className="provider-tabs" role="tablist" aria-label="Model connection">
+      <button role="tab" aria-selected={tab === 'local'} className={tab === 'local' ? 'active' : ''} onClick={() => setTab('local')}><HardDrive size={15}/> Local checkpoint</button>
+      <button role="tab" aria-selected={tab === 'api'} className={tab === 'api' ? 'active' : ''} onClick={() => setTab('api')}><Globe2 size={15}/> Model API</button>
     </div>
-    <div className="info-note"><ShieldCheck size={16}/><span>FlashAttention-2 and 4-bit loading require compatible NVIDIA hardware and optional packages. The app reports missing dependencies instead of pretending they are active.</span></div>
-    {error && <div className="error-note">{error}</div>}
-    <div className="modal-actions"><button className="secondary" onClick={onClose}>Cancel</button><button className="primary" onClick={load} disabled={!path || loading}>{loading ? <Loader2 size={16} className="spin"/> : <Layers3 size={16}/>} Load model</button></div>
+    {tab === 'local' ? <div className="provider-pane">
+      <p className="muted">Load a Myst checkpoint directory containing <code>config.json</code>, <code>model.safetensors</code> and tokenizer files. No weights are downloaded automatically.</p>
+      <label>Checkpoint directory<input value={path} onChange={event => setPath(event.target.value)} placeholder="C:\\Models\\myst-1b\\best"/></label>
+      <div className="grid-3">
+        <label>Device<select value={device} onChange={event => setDevice(event.target.value)}><option value="auto">Auto</option><option value="cuda">CUDA</option><option value="cpu">CPU</option></select></label>
+        <label>Precision<select value={quantization} onChange={event => setQuantization(event.target.value)}><option value="auto">Auto</option><option value="4bit">4-bit CUDA</option><option value="int8">Int8 CPU</option><option value="none">Unquantized</option></select></label>
+        <label>Attention<select value={attention} onChange={event => setAttention(event.target.value)}><option value="sdpa">PyTorch SDPA</option><option value="flash_attention_2">FlashAttention-2</option></select></label>
+      </div>
+      <Toggle label="Experimental local JSON tool-fence protocol" checked={localProtocol} onChange={setLocalProtocol}/>
+      <p className="field-help">Optional and checkpoint-dependent. Native API tool calls are more reliable; arbitrary local checkpoints may never emit a valid tool fence.</p>
+      <div className="info-note"><ShieldCheck size={16}/><span>FlashAttention-2 and 4-bit loading require compatible NVIDIA hardware and optional packages. Local tool fences never add shell, device, or MCP permissions.</span></div>
+      <div className="modal-actions"><button className="secondary" onClick={useLocal} disabled={savingProvider}>Use local provider</button><button className="primary" onClick={load} disabled={!path || loading}>{loading ? <Loader2 size={16} className="spin"/> : <Layers3 size={16}/>} Load model</button></div>
+    </div> : <div className="provider-pane">
+      <div className="api-intro"><span className="api-intro-icon"><PlugZap size={19}/></span><div><strong>Connect an OpenAI-compatible model</strong><p>Use a hosted provider or your own loopback server. When automatic tools are enabled, Myst sends the same fixed tool schemas with every model step and returns validated results for the next step.</p></div></div>
+      <label>Base URL or full chat-completions URL<input value={baseUrl} onChange={event => setBaseUrl(event.target.value)} placeholder="https://api.openai.com/v1" spellCheck={false}/></label>
+      <label>Model ID<input value={modelId} onChange={event => setModelId(event.target.value)} placeholder="provider-model-name" spellCheck={false}/></label>
+      <label>API key <span className="label-note">{provider.api_key_configured ? 'saved · leave blank to keep' : 'optional for loopback servers'}</span><div className="secret-input"><KeyRound size={15}/><input type={showKey ? 'text' : 'password'} value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder={provider.api_key_configured ? '••••••••••••' : 'sk-...'} autoComplete="off"/><button type="button" className="icon-btn tiny" onClick={() => setShowKey(!showKey)} aria-label={showKey ? 'Hide API key' : 'Show API key'}>{showKey ? <EyeOff size={14}/> : <Eye size={14}/>}</button></div></label>
+      {provider.api_key_configured && <button type="button" className="text-button" onClick={() => setClearKey(!clearKey)}>{clearKey ? 'Keep the saved key' : 'Clear the saved key on save'}</button>}
+      <div className="grid-3 provider-options"><label>Tool rounds<input type="number" min="1" max="6" value={maxRounds} onChange={event => setMaxRounds(event.target.value)}/></label><label>Response transport<select value={stream ? 'stream' : 'json'} onChange={event => setStream(event.target.value === 'stream')}><option value="stream">Streaming SSE</option><option value="json">JSON response</option></select></label><label>Provider timeout<select value={provider.timeout_seconds || 45} disabled><option>{provider.timeout_seconds || 45} seconds</option></select></label></div>
+      <Toggle label="Offer tools and automatically run returned safe calls after every model step" checked={autoTools} onChange={setAutoTools}/>
+      <Toggle label="Streaming responses" checked={stream} onChange={setStream}/>
+      <div className="tool-catalog"><div className="tool-catalog-head"><Wrench size={14}/><strong>Fixed tool registry</strong><span>{tools.definitions?.length || 4} tools</span></div><div className="tool-chips">{(tools.definitions || []).map(tool => <span key={tool.function.name}>{tool.function.name}</span>)}</div><p>Arithmetic, scene validation, response verification, and consent-gated Python tests. No shell, filesystem, credential, device, or MCP adapter is exposed.</p></div>
+      <div className="info-note"><Cloud size={16}/><span>Prompts, conversation history, and tool results are sent to this provider. Use HTTPS for remote services. The connection test makes a real minimal request and may incur provider charges. API keys are write-only in the UI and are not returned by the server; they are stored in local SQLite without encryption.</span></div>
+      {testResult && <div className="success-note"><CheckCircle2 size={16}/><span>Connected to <strong>{testResult.model}</strong> in {testResult.latency_ms} ms. Sample: “{testResult.sample}”</span></div>}
+      {error && <div className="error-note">{error}</div>}
+      <div className="modal-actions"><button className="secondary" onClick={testProvider} disabled={savingProvider || testing || !baseUrl || !modelId}>{testing ? <Loader2 size={15} className="spin"/> : <PlugZap size={15}/>} Test connection</button><button className="primary" onClick={saveProvider} disabled={savingProvider || testing || !baseUrl || !modelId}>{savingProvider ? <Loader2 size={15} className="spin"/> : <Check size={15}/>} Save API provider</button></div>
+    </div>}
+    {error && tab === 'local' && <div className="error-note">{error}</div>}
   </Modal>;
 }
 
@@ -383,7 +520,7 @@ function EvaluationModal({ onClose, onDone }) {
   </Modal>;
 }
 
-function SettingsPage({ settings, setSettings, system }) {
+function SettingsPage({ settings, setSettings, system, provider, tools }) {
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -411,8 +548,9 @@ function SettingsPage({ settings, setSettings, system }) {
       <Toggle label="Require AC power" checked={settings.require_ac !== false} onChange={value => update('require_ac', value)}/>
       <div className="info-note"><ShieldCheck size={16}/><span>Checkpoints are candidates. Review heldout evaluation before promoting a model. Auto-training resumes only an existing checkpoint and refuses nonempty incomplete output. Windows idle detection is used; other platforms do not auto-start.</span></div>
     </div>
-    <div className="panel"><h2>Tools & device access</h2><p className="muted">MCP execution and model-controlled device access are not included in this release.</p>
-      <div className="info-note"><ShieldCheck size={16}/><span>Future integrations will require explicit per-server consent and per-action approval for side effects, with schema validation, isolation, and audit logs. Models will not be able to install tools or grant themselves device permissions.</span></div>
+    <div className="panel"><h2>Model tools & access boundary</h2><p className="muted">Fixed verification tools can travel with every model step and run automatically when the model returns a valid call. The current provider is <strong>{provider.kind === 'openai_compatible' ? provider.model : 'local Myst checkpoint'}</strong>; automatic tool rounds are <strong>{tools.auto_run ? 'enabled' : 'disabled'}</strong>.</p>
+      <div className="tool-chips settings-tool-chips">{(tools.definitions || []).map(tool => <span key={tool.function.name}>{tool.function.name}</span>)}</div>
+      <div className="info-note"><ShieldCheck size={16}/><span>Only arithmetic, scene validation, response verification, and explicitly consented Python tests are registered. Tool arguments/results are bounded and recent calls are audited. MCP execution, shell access, filesystem changes, credentials, and model-controlled device access are not included. Future integrations require per-server consent and per-action approval; models cannot install tools or grant themselves permissions.</span></div>
     </div>
     <div className="panel"><h2>Runtime</h2><pre className="system-json">{JSON.stringify(system, null, 2)}</pre></div>
   </section>;

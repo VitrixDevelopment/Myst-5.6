@@ -12,6 +12,7 @@ Myst is an original model implementation and training system—not a renamed pre
 - **Training:** resumable pretraining and SFT, gradient accumulation/checkpointing, mixed precision, memory-mapped token packs.
 - **Acceleration paths:** PyTorch SDPA, optional FlashAttention-2, PEFT LoRA, bitsandbytes QLoRA, optional Unsloth.
 - **Local inference:** streaming generation, preallocated KV cache, CPU dynamic int8, CUDA NF4 loading path.
+- **Optional model API:** explicitly configured OpenAI-compatible chat/completions over JSON or SSE, with a bounded four-tool verification loop; no universal proprietary-API support is claimed.
 - **Data pipeline:** explicit public GitHub code collection with license allowlist and commit pinning; GSM8K preparation with heldout test split; provenance manifests.
 - **Desktop UI:** Auto, Reasoning, Code + tests, and 3D modes; model setup, training queue, evaluations, settings, and guarded auto-training.
 - **Per-request Python reports:** structural preflight/response checks for every chat, plus intent-specific arithmetic, code, and scene checks. Skipped and unexecuted behavior is labeled honestly.
@@ -122,6 +123,12 @@ Every chat request receives request/context preflight and response-contract chec
 - **Code:** parses Python and test fences, applies static API/complexity checks, and reports individual test results. Generated test functions are **not executed by default**. Explicitly enabling `generated_python_consent` in Settings opts new requests into a restricted subprocess with module views, audit hooks, wall-time/RSS/output limits, and timeouts. This reduces accidental impact; it is **not a hostile-code security boundary**. Review generated code and leave the option off when not needed.
 - **3D:** parses duplicate-key-safe JSON, validates schema/resources/finite geometry/mesh indices/graph references, and evaluates safe surface expressions. Only normalized data reaches Three.js—never model-provided JavaScript. The 3D Lab works without a loaded model.
 - **Honest reports:** `passed`, `failed`, `skipped`, and `unverified` are distinct. Structural validation does not establish semantic correctness, and no reasoning-quality claim is made without training and measured evaluation.
+
+## Optional model API and fixed tools
+
+Open **Model & tools → Model API** to configure an OpenAI-compatible chat/completions base URL or full endpoint, model ID, and optional API key. Myst supports ordinary JSON and streaming SSE responses, including native function calls. An experimental local JSON-fence protocol is separately selectable for checkpoints that actually emit it; arbitrary checkpoints may never produce valid calls.
+
+The fixed registry contains arithmetic evaluation, scene validation, response verification, and generated-Python tests. Arguments are schema-validated and bounded, results are returned as untrusted data to a bounded number of model rounds, and recent calls are audited. Generated-Python behavioral execution still requires its separate explicit consent. There is no shell, filesystem, credential, device, or MCP adapter. Provider prompts/history/results leave the machine, and saved API keys are plaintext at rest; see [Security and privacy](docs/SECURITY.md#optional-model-providers-and-credentials) before configuring a remote service.
 
 ## Automatic training
 

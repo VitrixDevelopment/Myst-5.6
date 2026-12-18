@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 import uuid
@@ -16,6 +17,13 @@ class Storage:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.lock = RLock()
         self.database = self.directory / "myst.sqlite3"
+        if os.name == "posix":
+            self.directory.chmod(0o700)
+            descriptor = os.open(self.database, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                os.fchmod(descriptor, 0o600)
+            finally:
+                os.close(descriptor)
         with self.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, title TEXT NOT NULL, created REAL, updated REAL);
@@ -23,6 +31,7 @@ class Storage:
                     role TEXT NOT NULL, content TEXT NOT NULL, metrics TEXT, created REAL,
                     FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE);
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS provider_state(id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id, id);
             """)
 
@@ -42,6 +51,26 @@ class Storage:
                 db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                            (key, json.dumps(value)))
         return self.settings()
+
+    def provider(self) -> dict:
+        """Read provider configuration separately from ordinary UI settings.
+
+        The API key lives in this separate row and is never included in the
+        settings response returned to the browser.
+        """
+
+        with self.lock, self.connect() as db:
+            row = db.execute("SELECT value FROM provider_state WHERE id=1").fetchone()
+            return json.loads(row["value"]) if row else {}
+
+    def update_provider(self, value: dict) -> dict:
+        with self.lock, self.connect() as db:
+            db.execute(
+                "INSERT INTO provider_state(id,value) VALUES(1,?) "
+                "ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+                (json.dumps(value),),
+            )
+        return self.provider()
 
     def list_conversations(self) -> list[dict]:
         with self.lock, self.connect() as db:

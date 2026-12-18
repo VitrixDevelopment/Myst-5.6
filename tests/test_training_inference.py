@@ -5,6 +5,7 @@ import torch
 
 from myst.inference import ModelRuntime
 from myst.smoke import run_smoke
+from myst.tokenizer import render_chat
 
 
 @pytest.fixture(scope="module")
@@ -126,6 +127,35 @@ def test_context_preflight_trims_old_history_and_rejects_oversized_latest(smoke)
     with pytest.raises(ValueError, match="exceeds context"):
         runtime.prepare_messages([{"role": "system", "content": "Be concise."},
                                   {"role": "user", "content": "hello " * 1000}], max_new_tokens=4)
+
+
+def test_context_preflight_preserves_the_active_tool_chain(smoke):
+    runtime = ModelRuntime()
+    runtime.load(str(Path(smoke["output"]) / "run" / "best"), device="cpu", quantization="none")
+    system = {"role": "system", "content": "Be concise."}
+    current = [
+        {"role": "user", "content": "latest question"},
+        {"role": "assistant", "content": "```myst-tool\n{}\n```"},
+        {"role": "tool", "content": "{}"},
+    ]
+    messages = [system, {"role": "user", "content": "old " + "hello " * 1000}, *current]
+    prepared = runtime.prepare_messages(messages, max_new_tokens=4)
+    assert prepared.dropped_messages == 1
+    assert prepared.messages == [system, *current]
+
+    def encode(value):
+        return len(runtime.tokenizer.encode(render_chat(value)))
+
+    for repeats in range(1, 129):
+        tool = {"role": "tool", "content": "hello " * repeats}
+        active = [system, current[0], current[1], tool]
+        alone = [system, tool]
+        if encode(active) + 4 > runtime.context and encode(alone) + 4 <= runtime.context:
+            break
+    else:
+        pytest.fail("Could not construct an active-chain-only context overflow")
+    with pytest.raises(ValueError, match="exceeds context"):
+        runtime.prepare_messages(active, max_new_tokens=4)
 
 
 def test_seeded_sampling_is_repeatable_and_does_not_touch_global_rng(smoke):

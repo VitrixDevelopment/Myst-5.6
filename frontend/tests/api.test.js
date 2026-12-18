@@ -55,7 +55,7 @@ test('token accumulation supports deltas and decoder replacement events', () => 
 });
 
 test('workbench artifacts are hidden without removing ordinary code', () => {
-  const source = 'Before\n```myst-plan\n1. Check\n```\n```python\nprint("ok")\n```\n```myst-scene\n{}\n```\nAfter';
+  const source = 'Before\n```myst-plan\n1. Check\n```\n```python\nprint("ok")\n```\n```myst-scene\n{}\n```\n```MYST-TOOL\n{"name":"myst_calculate"}\n```\nAfter';
   const cleaned = stripWorkbenchBlocks(source);
   assert.equal(cleaned, 'Before\n\n```python\nprint("ok")\n```\n\nAfter');
 });

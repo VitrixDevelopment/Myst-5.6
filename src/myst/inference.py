@@ -206,13 +206,18 @@ class ModelRuntime:
             if len(prompt) + max_new_tokens <= self.context:
                 return PreparedGeneration(fitted, prompt, len(prompt), dropped)
             has_system = bool(fitted) and fitted[0].get("role") == "system"
-            minimum = 2 if has_system else 1
-            if len(fitted) <= minimum:
+            delete_index = 1 if has_system else 0
+            latest_user = max((index for index, message in enumerate(fitted)
+                               if message.get("role") == "user"), default=-1)
+            # Old conversation turns are disposable. The current user request
+            # and its assistant/tool chain are not: deleting only part of that
+            # chain would send an unlinked tool result to the next model step.
+            if delete_index >= latest_user:
                 raise ValueError(
                     f"Prompt ({len(prompt)} tokens) + output ({max_new_tokens}) exceeds context "
                     f"({self.context}). Shorten the latest message or lower the output limit."
                 )
-            del fitted[1 if has_system else 0]
+            del fitted[delete_index]
             dropped += 1
 
     @torch.inference_mode()
