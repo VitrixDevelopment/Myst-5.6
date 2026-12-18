@@ -10,12 +10,21 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Event, Lock, Thread
+from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    ValidationError,
+    field_validator,
+)
 
 from myst import __version__
 from myst.hardware import snapshot
@@ -24,6 +33,15 @@ from myst.model.checkpoint import write_json_atomic
 from myst.paths import state_home
 from myst.server.jobs import DEFAULT_SETTINGS, JobManager
 from myst.server.storage import Storage
+from myst.verification import (
+    VerificationEngine,
+    build_verification_prompt,
+    classify_request,
+    get_scene_preset,
+    list_scene_presets,
+    strip_workbench_blocks,
+    validate_scene,
+)
 
 STATIC = Path(__file__).parent / "static"
 
@@ -38,17 +56,78 @@ class LoadModel(BaseModel):
 class ConversationCreate(BaseModel):
     title: str = Field(default="New chat", min_length=1, max_length=100)
 
+    @field_validator("title")
+    @classmethod
+    def title_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Title cannot be blank.")
+        return value
+
 
 class ConversationRename(BaseModel):
     title: str = Field(min_length=1, max_length=100)
 
+    @field_validator("title")
+    @classmethod
+    def title_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Title cannot be blank.")
+        return value
+
 
 class ChatRequest(BaseModel):
-    conversation_id: str
+    conversation_id: str = Field(min_length=1, max_length=128)
     content: str = Field(min_length=1, max_length=32768)
-    temperature: float | None = Field(default=None, ge=0, le=2)
-    top_p: float | None = Field(default=None, gt=0, le=1)
+    temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
+    top_p: float | None = Field(default=None, gt=0, le=1, allow_inf_nan=False)
     max_new_tokens: int | None = Field(default=None, ge=1, le=4096)
+    mode: Literal["auto", "reasoning", "code", "scene"] = "auto"
+
+    @field_validator("content")
+    @classmethod
+    def content_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Message cannot be blank.")
+        return value
+
+    @field_validator("temperature", "top_p", mode="before")
+    @classmethod
+    def reject_boolean_sampling_values(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("Sampling values must be numbers, not booleans.")
+        return value
+
+
+class SettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    system_prompt: str = Field(default=DEFAULT_SETTINGS["system_prompt"], min_length=1, max_length=8000)
+    temperature: float = Field(default=DEFAULT_SETTINGS["temperature"], ge=0, le=2, allow_inf_nan=False)
+    top_p: float = Field(default=DEFAULT_SETTINGS["top_p"], gt=0, le=1, allow_inf_nan=False)
+    max_new_tokens: StrictInt = Field(default=DEFAULT_SETTINGS["max_new_tokens"], ge=1, le=4096)
+    verification_timeout_seconds: StrictInt = Field(default=DEFAULT_SETTINGS["verification_timeout_seconds"], ge=1, le=10)
+    generated_python_consent: StrictBool = DEFAULT_SETTINGS["generated_python_consent"]
+    auto_train: StrictBool = DEFAULT_SETTINGS["auto_train"]
+    auto_train_config: str = Field(default=DEFAULT_SETTINGS["auto_train_config"], max_length=2048)
+    auto_train_consent: StrictBool = DEFAULT_SETTINGS["auto_train_consent"]
+    idle_minutes: StrictInt = Field(default=DEFAULT_SETTINGS["idle_minutes"], ge=1, le=10080)
+    require_ac: StrictBool = DEFAULT_SETTINGS["require_ac"]
+    min_free_vram_gb: float = Field(default=DEFAULT_SETTINGS["min_free_vram_gb"], ge=0, le=1024, allow_inf_nan=False)
+    auto_train_interval_hours: StrictInt = Field(default=DEFAULT_SETTINGS["auto_train_interval_hours"], ge=1, le=8760)
+
+    @field_validator("system_prompt")
+    @classmethod
+    def prompt_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("System prompt cannot be blank.")
+        return value
+
+    @field_validator("temperature", "top_p", "min_free_vram_gb", mode="before")
+    @classmethod
+    def reject_boolean_numbers(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("Expected a number, not a boolean.")
+        return value
 
 
 class JobRequest(BaseModel):
@@ -60,11 +139,19 @@ class JobControl(BaseModel):
 
 
 class EvaluationRequest(BaseModel):
-    checkpoint: str
-    dataset: str
-    task: str = "gsm8k"
+    checkpoint: str = Field(min_length=1, max_length=2048)
+    dataset: str = Field(min_length=1, max_length=2048)
+    task: Literal["gsm8k", "exact", "loss"] = "gsm8k"
     limit: int = Field(default=100, ge=1, le=10000)
     max_new_tokens: int = Field(default=512, ge=1, le=4096)
+
+
+class SceneValidationRequest(BaseModel):
+    scene: dict
+
+
+def _validation_detail(exc: ValidationError) -> str:
+    return "; ".join(f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors())
 
 
 def create_app(home: str | Path | None = None) -> FastAPI:
@@ -75,10 +162,18 @@ def create_app(home: str | Path | None = None) -> FastAPI:
     settings = {**DEFAULT_SETTINGS, **storage.settings()}
     manager = JobManager(directory, operation_lock, runtime, lambda: {**DEFAULT_SETTINGS, **storage.settings()})
     active_cancel: Event | None = None
-    evaluations: dict[str, dict] = {}
+    eval_dir = directory / "evaluations"
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        for path in eval_dir.glob("*.json"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if record.get("status") == "running":
+                    record.update(status="interrupted", error="Application restarted before evaluation completed.")
+                    write_json_atomic(path, record)
+            except (OSError, ValueError):
+                continue
         yield
         manager.shutdown()
         if active_cancel:
@@ -96,11 +191,12 @@ def create_app(home: str | Path | None = None) -> FastAPI:
             if origin:
                 parsed = urlparse(origin)
                 allowed = {request.headers.get("host", ""), request.url.netloc}
-                extra = os.environ.get("MYST_ALLOWED_ORIGINS", "")
-                allowed.update(x.strip() for x in extra.split(",") if x.strip())
-                host = parsed.netloc
-                local = host.startswith(("localhost:", "127.0.0.1:")) or host in ("localhost", "127.0.0.1")
-                if host not in allowed and not local:
+                for item in os.environ.get("MYST_ALLOWED_ORIGINS", "").split(","):
+                    item = item.strip()
+                    if item:
+                        extra = urlparse(item if "://" in item else f"//{item}")
+                        allowed.add(extra.netloc or item)
+                if parsed.netloc not in allowed:
                     return JSONResponse({"detail": "Cross-origin writes are not allowed."}, status_code=403)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -111,7 +207,8 @@ def create_app(home: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "version": __version__, "local": True}
+        return {"status": "ok", "version": __version__, "local": True,
+                "verification": "python", "scene_schema": "myst.scene.v1"}
 
     @app.get("/api/system")
     def system():
@@ -126,10 +223,8 @@ def create_app(home: str | Path | None = None) -> FastAPI:
         if not operation_lock.acquire(blocking=False):
             raise HTTPException(409, "Training or generation is active. Wait for it to finish.")
         try:
-            runtime.unload()
             return runtime.load(body.path, body.device, body.quantization, body.attention)
         except Exception as exc:
-            runtime.unload()
             raise HTTPException(400, f"{type(exc).__name__}: {exc}") from exc
         finally:
             operation_lock.release()
@@ -150,19 +245,17 @@ def create_app(home: str | Path | None = None) -> FastAPI:
 
     @app.put("/api/settings")
     def put_settings(body: dict):
-        unknown = set(body) - set(DEFAULT_SETTINGS)
-        if unknown:
-            raise HTTPException(400, f"Unknown settings: {sorted(unknown)}")
-        for key, value in body.items():
-            expected = type(DEFAULT_SETTINGS[key])
-            if expected is float and isinstance(value, int):
-                body[key] = float(value)
-            elif not isinstance(value, expected):
-                raise HTTPException(400, f"Invalid type for {key}")
-        if body.get("auto_train") and not body.get("auto_train_consent", settings.get("auto_train_consent")):
-            raise HTTPException(400, "Auto-training requires explicit consent.")
-        storage.update_settings(body)
-        settings.update(body)
+        try:
+            parsed = SettingsUpdate.model_validate(body)
+        except ValidationError as exc:
+            raise HTTPException(400, _validation_detail(exc)) from exc
+        updates = parsed.model_dump(exclude_unset=True)
+        candidate = {**settings, **updates}
+        if candidate["auto_train"] and not candidate["auto_train_consent"]:
+            raise HTTPException(400, "Auto-training requires explicit consent and cannot remain enabled without it.")
+        storage.update_settings(updates)
+        settings.clear()
+        settings.update(candidate)
         return {**DEFAULT_SETTINGS, **storage.settings()}
 
     @app.get("/api/conversations")
@@ -208,60 +301,142 @@ def create_app(home: str | Path | None = None) -> FastAPI:
             raise HTTPException(409, "No model loaded. Open Model setup and load a checkpoint.")
         if not operation_lock.acquire(blocking=False):
             raise HTTPException(409, "Myst is busy with another operation.")
-        current = {**DEFAULT_SETTINGS, **storage.settings()}
-        messages = [{"role": "system", "content": current["system_prompt"]}]
-        messages.extend({"role": m["role"], "content": m["content"]} for m in conversation["messages"][-64:] if m["role"] in ("user", "assistant"))
-        messages.append({"role": "user", "content": body.content})
-        storage.add_message(body.conversation_id, "user", body.content)
-        if conversation["title"] == "New chat":
-            storage.rename_conversation(body.conversation_id, body.content[:60])
-        cancel = Event()
-        active_cancel = cancel
-        queue: asyncio.Queue = asyncio.Queue()
-        loop = asyncio.get_running_loop()
-        options = {
-            "max_new_tokens": body.max_new_tokens or current["max_new_tokens"],
-            "temperature": body.temperature if body.temperature is not None else current["temperature"],
-            "top_p": body.top_p if body.top_p is not None else current["top_p"],
-        }
-
-        def worker():
-            nonlocal active_cancel
-            text, metrics = "", None
-            try:
-                for event in runtime.generate(messages, cancel_event=cancel, **options):
-                    if event["event"] == "token":
-                        text = event["text"] if event.get("replace") else text + event["text"]
-                    if event["event"] == "done":
-                        text, metrics = event["text"], event
-                    loop.call_soon_threadsafe(queue.put_nowait, event)
-            except Exception as exc:
-                loop.call_soon_threadsafe(queue.put_nowait, {"event": "error", "detail": f"{type(exc).__name__}: {exc}"})
-            finally:
-                if text:
-                    storage.add_message(body.conversation_id, "assistant", text, metrics)
-                active_cancel = None
-                operation_lock.release()
-                loop.call_soon_threadsafe(queue.put_nowait, {"event": "__end__"})
-
-        Thread(target=worker, name="myst-generation", daemon=True).start()
-
-        async def stream():
-            try:
-                while True:
-                    if await request.is_disconnected():
-                        cancel.set()
-                    try:
-                        event = await asyncio.wait_for(queue.get(), timeout=0.25)
-                    except TimeoutError:
-                        continue
-                    if event["event"] == "__end__":
+        worker_started = False
+        cancel = None
+        try:
+            current = {**DEFAULT_SETTINGS, **storage.settings()}
+            options = {
+                "max_new_tokens": body.max_new_tokens if body.max_new_tokens is not None else current["max_new_tokens"],
+                "temperature": body.temperature if body.temperature is not None else current["temperature"],
+                "top_p": body.top_p if body.top_p is not None else current["top_p"],
+            }
+            engine = VerificationEngine(current["verification_timeout_seconds"],
+                                        generated_python_consent=current["generated_python_consent"])
+            intents = classify_request(body.content, body.mode)
+            system_prompt = build_verification_prompt(
+                current["system_prompt"], intents,
+                generated_python_consent=current["generated_python_consent"],
+            )
+            messages = [{"role": "system", "content": system_prompt}]
+            messages.extend({"role": message["role"], "content": message["content"]}
+                            for message in conversation["messages"][-64:] if message["role"] in ("user", "assistant"))
+            messages.append({"role": "user", "content": body.content})
+            prepared = None
+            preparation_error = None
+            for compact in (False, True):
+                messages[0]["content"] = build_verification_prompt(
+                    current["system_prompt"], intents, compact=compact,
+                    generated_python_consent=current["generated_python_consent"],
+                )
+                try:
+                    prepared = runtime.prepare_messages(messages, **options)
+                    break
+                except Exception as exc:
+                    preparation_error = exc
+                    if "exceeds context" not in str(exc) or compact:
                         break
-                    yield f"event: {event['event']}\ndata: {json.dumps(event)}\n\n"
-            finally:
-                cancel.set()
+            if prepared is None:
+                report = engine.preflight(body.content, body.mode, context=runtime.context,
+                                          max_new_tokens=options["max_new_tokens"], preparation_error=str(preparation_error))
+                status = 413 if "exceeds context" in str(preparation_error) else 400
+                return JSONResponse({"detail": str(preparation_error), "verification": report}, status_code=status)
+            preflight = engine.preflight(
+                body.content, body.mode, prompt_tokens=prepared.prompt_tokens,
+                context=runtime.context, max_new_tokens=options["max_new_tokens"],
+                dropped_messages=prepared.dropped_messages,
+            )
+            if preflight["status"] == "failed":
+                return JSONResponse({"detail": "Request preflight failed.", "verification": preflight}, status_code=400)
+            storage.add_message(body.conversation_id, "user", body.content)
+            if conversation["title"] == "New chat":
+                storage.rename_conversation(body.conversation_id, body.content.strip()[:60])
+            cancel = Event()
+            active_cancel = cancel
+            queue: asyncio.Queue = asyncio.Queue()
+            loop = asyncio.get_running_loop()
 
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+            def worker():
+                nonlocal active_cancel
+                text = ""
+                done_event = None
+                try:
+                    for event in runtime.generate(prepared.messages, cancel_event=cancel, **options):
+                        if event["event"] == "token":
+                            text = event["text"] if event.get("replace") else text + event["text"]
+                            loop.call_soon_threadsafe(queue.put_nowait, event)
+                        elif event["event"] == "done":
+                            text = event["text"]
+                            done_event = event
+                    if done_event is not None:
+                        if done_event["finish_reason"] == "cancelled" and not text:
+                            report = {**preflight, "status": "unverified",
+                                      "scope": "Generation was cancelled before a response was produced."}
+                        else:
+                            loop.call_soon_threadsafe(queue.put_nowait, {"event": "verifying", "verification_id": preflight["id"]})
+                            report = engine.verify_response(body.content, text, body.mode, preflight)
+                        done_event.update(text=text, display_text=strip_workbench_blocks(text),
+                                          verification=report, dropped_messages=prepared.dropped_messages)
+                        loop.call_soon_threadsafe(queue.put_nowait, done_event)
+                        if text:
+                            storage.add_message(body.conversation_id, "assistant", text, done_event)
+                except Exception as exc:
+                    detail = f"{type(exc).__name__}: {exc}"
+                    if text:
+                        partial_report = {**preflight, "status": "unverified",
+                                          "scope": "Generation stopped before response verification completed."}
+                        storage.add_message(body.conversation_id, "assistant", text,
+                                            {"partial": True, "error": detail, "verification": partial_report})
+                    loop.call_soon_threadsafe(queue.put_nowait, {"event": "error", "detail": detail})
+                finally:
+                    if active_cancel is cancel:
+                        active_cancel = None
+                    operation_lock.release()
+                    loop.call_soon_threadsafe(queue.put_nowait, {"event": "__end__"})
+
+            try:
+                Thread(target=worker, name="myst-generation", daemon=True).start()
+                worker_started = True
+            except Exception:
+                active_cancel = None
+                raise
+
+            async def stream():
+                try:
+                    while True:
+                        if await request.is_disconnected():
+                            cancel.set()
+                            break
+                        try:
+                            event = await asyncio.wait_for(queue.get(), timeout=0.25)
+                        except TimeoutError:
+                            continue
+                        if event["event"] == "__end__":
+                            break
+                        yield f"event: {event['event']}\ndata: {json.dumps(event, allow_nan=False)}\n\n"
+                finally:
+                    cancel.set()
+
+            return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+        finally:
+            if not worker_started:
+                if cancel is not None and active_cancel is cancel:
+                    active_cancel = None
+                operation_lock.release()
+
+    @app.get("/api/scenes/presets")
+    def scenes():
+        return list_scene_presets()
+
+    @app.get("/api/scenes/presets/{identifier}")
+    def scene_preset(identifier: str):
+        try:
+            return get_scene_preset(identifier)
+        except KeyError as exc:
+            raise HTTPException(404, "Scene preset not found") from exc
+
+    @app.post("/api/scenes/validate")
+    def validate_scene_endpoint(body: SceneValidationRequest):
+        return validate_scene(body.scene)
 
     @app.get("/api/jobs")
     def list_jobs():
@@ -296,42 +471,89 @@ def create_app(home: str | Path | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
+    def evaluation_records() -> list[dict]:
+        records = []
+        for path in eval_dir.glob("*.json"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                record.pop("predictions", None)
+                records.append(record)
+            except (OSError, ValueError):
+                continue
+        return sorted(records, key=lambda record: record.get("created", 0), reverse=True)
+
     @app.get("/api/evaluations")
     def list_evaluations():
-        results = []
-        for path in sorted((directory / "evaluations").glob("*.json"), reverse=True):
-            try:
-                results.append(json.loads(path.read_text()))
-            except ValueError:
-                continue
-        return results
+        return evaluation_records()
+
+    @app.get("/api/evaluations/{identifier}")
+    def get_evaluation(identifier: str):
+        try:
+            normalized = str(uuid.UUID(identifier))
+        except ValueError as exc:
+            raise HTTPException(404, "Evaluation not found") from exc
+        path = eval_dir / f"{normalized}.json"
+        if not path.is_file():
+            raise HTTPException(404, "Evaluation not found")
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise HTTPException(500, "Evaluation record is corrupt") from exc
 
     @app.post("/api/evaluations", status_code=202)
     def start_evaluation(body: EvaluationRequest):
+        checkpoint = Path(body.checkpoint).expanduser()
+        dataset = Path(body.dataset).expanduser()
+        if not checkpoint.is_dir():
+            raise HTTPException(400, f"Checkpoint directory not found: {checkpoint}")
+        if not dataset.is_file():
+            raise HTTPException(400, f"Evaluation dataset not found: {dataset}")
         if not operation_lock.acquire(blocking=False):
             raise HTTPException(409, "Myst is busy.")
         identifier = str(uuid.uuid4())
         record = {"id": identifier, "status": "running", "created": time.time(), "request": body.model_dump()}
-        evaluations[identifier] = record
-        eval_dir = directory / "evaluations"
-        write_json_atomic(eval_dir / f"{identifier}.json", record)
+        worker_started = False
+        try:
+            write_json_atomic(eval_dir / f"{identifier}.json", record)
+            previous = runtime.checkpoint_state()
 
-        def worker():
+            def worker():
+                try:
+                    from myst.evaluation import evaluate
+                    runtime.unload()
+                    runtime.load(body.checkpoint)
+                    result = evaluate(runtime, dataset, body.task, body.limit, body.max_new_tokens)
+                    record.update(status="completed", **result)
+                except Exception as exc:
+                    record.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+                finally:
+                    try:
+                        try:
+                            runtime.unload()
+                        except Exception as exc:
+                            record["runtime_warning"] = f"Evaluation cleanup could not unload the runtime: {type(exc).__name__}: {exc}"
+                        if previous is not None:
+                            try:
+                                runtime.load(**previous)
+                            except Exception as exc:
+                                record["runtime_warning"] = f"Evaluation finished, but the previous model could not be restored: {type(exc).__name__}: {exc}"
+                        write_json_atomic(eval_dir / f"{identifier}.json", record)
+                    finally:
+                        operation_lock.release()
+
+            Thread(target=worker, name="myst-evaluation", daemon=True).start()
+            worker_started = True
+            return {**record}
+        except Exception as exc:
+            record.update(status="failed", error=f"Evaluation could not start: {type(exc).__name__}: {exc}")
             try:
-                from myst.evaluation import evaluate
-                runtime.unload()
-                runtime.load(body.checkpoint)
-                result = evaluate(runtime, body.dataset, body.task, body.limit, body.max_new_tokens)
-                record.update(status="completed", **result)
-            except Exception as exc:
-                record.update(status="failed", error=f"{type(exc).__name__}: {exc}")
-            finally:
-                runtime.unload()
-                operation_lock.release()
                 write_json_atomic(eval_dir / f"{identifier}.json", record)
-
-        Thread(target=worker, name="myst-evaluation", daemon=True).start()
-        return record
+            except Exception:
+                pass
+            raise
+        finally:
+            if not worker_started:
+                operation_lock.release()
 
     if (STATIC / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=STATIC / "assets"), name="assets")
@@ -346,6 +568,3 @@ def create_app(home: str | Path | None = None) -> FastAPI:
         return JSONResponse({"message": "Frontend not built. Run: cd frontend && npm install && npm run build", "api": "/api/health"}, status_code=503)
 
     return app
-
-
-app = create_app()

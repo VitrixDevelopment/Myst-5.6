@@ -1,5 +1,9 @@
 import json
 
+import numpy as np
+import pytest
+import torch
+
 from myst.data.corpus import prepare_corpus
 from myst.data.dataset import PackedDataset, SFTDataset, tokenize_pack
 from myst.tokenizer import MystTokenizer, render_chat
@@ -51,3 +55,36 @@ def test_sft_masks_prompt_tokens(tmp_path):
     batch = dataset.batch(0, 1)
     assert (batch["labels"][0] == -100).any()
     assert (batch["labels"][0] != -100).any()
+
+
+def test_packed_dataset_exact_boundary_and_aligned_labels(tmp_path):
+    pack = tmp_path / "boundary.bin"
+    np.asarray([10, 11, 12, 13, 14], dtype="<u4").tofile(pack)
+    dataset = PackedDataset([pack], 4, seed=7)
+    batch = dataset.batch(0, 2)
+    assert batch["input_ids"].tolist() == [[10, 11, 12, 13], [10, 11, 12, 13]]
+    assert torch.equal(batch["labels"], batch["input_ids"])
+
+
+def test_long_sft_answer_truncates_tokens_and_labels_together(tmp_path):
+    tokenizer = MystTokenizer.train(["question answer context " * 40], 512, show_progress=False)
+    messages = [{"role": "user", "content": "question"},
+                {"role": "assistant", "content": "answer " * 200}]
+    source = tmp_path / "long-sft.jsonl"
+    source.write_text(json.dumps({"messages": messages}) + "\n")
+    dataset = SFTDataset([source], tokenizer, 32)
+    ids, labels = dataset.examples[0]
+    prompt = tokenizer.encode(render_chat(messages[:-1], add_generation_prompt=True))
+    assert len(prompt) < len(ids) == len(labels) <= 32
+    assert labels[:len(prompt)] == [-100] * len(prompt)
+    assert labels[len(prompt):] == ids[len(prompt):]
+    batch = dataset.batch(0, 1)
+    assert batch["input_ids"].shape == batch["labels"].shape == (1, len(ids))
+
+
+def test_packed_dataset_rejects_non_finite_mixture_weights(tmp_path):
+    pack = tmp_path / "weights.bin"
+    np.asarray(np.arange(20), dtype="<u4").tofile(pack)
+    for weights in ([float("nan")], [float("inf")], [-1.0], [0.0]):
+        with pytest.raises(ValueError, match="Mixture weights"):
+            PackedDataset([pack], 4, weights=weights)

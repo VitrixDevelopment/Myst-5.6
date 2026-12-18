@@ -158,10 +158,12 @@ def main(argv: list[str] | None = None) -> int:
                 print("myst> ", end="", flush=True)
                 for event in runtime.generate(messages, max_new_tokens=args.max_new_tokens):
                     if event["event"] == "token":
-                        print(event["text"], end="", flush=True)
+                        reply = event["text"] if event.get("replace") else reply + event["text"]
                     elif event["event"] == "done":
                         reply = event["text"]
-                print()
+                # Decoders can revise earlier text, including across multiple lines.
+                # Terminals cannot portably erase that output, so render one final snapshot.
+                print(reply, flush=True)
                 messages.append({"role": "assistant", "content": reply})
         elif args.command == "serve":
             import uvicorn

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import queue
 import time
 import uuid
 from pathlib import Path
-from threading import Event, Lock, Thread
+from threading import Event, Lock, Thread, current_thread
 
 from myst.hardware import snapshot
 from myst.model.checkpoint import write_json_atomic
@@ -16,8 +17,9 @@ from myst.training.config import TrainConfig
 from myst.training.trainer import train
 
 DEFAULT_SETTINGS = {
-    "system_prompt": "You are Myst, a local coding and reasoning assistant. Give accurate, concise answers. Explain important steps and assumptions. State uncertainty.",
+    "system_prompt": "You are Myst, a local coding and reasoning assistant. Be accurate, concise, and state uncertainty.",
     "temperature": 0.6, "top_p": 0.9, "max_new_tokens": 512,
+    "verification_timeout_seconds": 3, "generated_python_consent": False,
     "auto_train": False, "auto_train_config": "", "auto_train_consent": False,
     "idle_minutes": 10, "require_ac": True, "min_free_vram_gb": 10,
     "auto_train_interval_hours": 24,
@@ -63,14 +65,18 @@ class JobManager:
 
     def list(self) -> list[dict]:
         with self.lock:
-            return sorted(self.items.values(), key=lambda x: x["created"], reverse=True)
+            return copy.deepcopy(sorted(self.items.values(), key=lambda x: x["created"], reverse=True))
 
     def get(self, identifier: str) -> dict | None:
         with self.lock:
-            return self.items.get(identifier)
+            item = self.items.get(identifier)
+            return copy.deepcopy(item) if item is not None else None
 
     def submit(self, config: dict, source: str = "manual") -> dict:
         validated = TrainConfig(**config)
+        state_path = Path(validated.output_dir) / "training_state.pt"
+        if validated.resume and not state_path.is_file():
+            raise ValueError(f"Resume requires an existing checkpoint at {state_path}.")
         identifier = str(uuid.uuid4())
         item = {"id": identifier, "name": Path(validated.output_dir).name or "training",
                 "status": "queued", "source": source, "created": time.time(), "updated": time.time(),
@@ -81,7 +87,7 @@ class JobManager:
         self.persist(item)
         (self.directory / identifier / "events.jsonl").write_text("", encoding="utf-8")
         self.queue.put(identifier)
-        return item
+        return copy.deepcopy(item)
 
     def control(self, identifier: str, action: str) -> dict:
         with self.lock:
@@ -108,14 +114,23 @@ class JobManager:
                 raise ValueError("Unknown job action.")
             item["updated"] = time.time()
             self.persist(item)
-            return item
+            return copy.deepcopy(item)
 
     def events(self, identifier: str, tail: int = 100) -> list[dict]:
         path = self.directory / identifier / "events.jsonl"
-        if not path.exists():
-            return []
-        lines = path.read_text(encoding="utf-8").splitlines()[-tail:]
-        return [json.loads(line) for line in lines if line.strip()]
+        with self.lock:
+            if not path.exists():
+                return []
+            lines = path.read_text(encoding="utf-8").splitlines()[-tail:]
+        events = []
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                continue
+        return events
 
     def _emit(self, identifier: str, event: dict):
         with self.lock:
@@ -136,20 +151,21 @@ class JobManager:
             except queue.Empty:
                 continue
             controls = self.controls[identifier]
-            if controls["cancel"].is_set():
+            acquired = False
+            while not self.stop.is_set() and not controls["cancel"].is_set():
+                acquired = self.operation_lock.acquire(timeout=0.2)
+                if acquired:
+                    break
+            if not acquired:
                 self.queue.task_done()
                 continue
-            if not self.operation_lock.acquire(blocking=False):
-                with self.lock:
-                    self.items[identifier].update(status="failed", error="Another model operation is active. Retry when idle.")
-                    self.persist(self.items[identifier])
-                self.queue.task_done()
-                continue
+            previous = self.runtime.checkpoint_state() if self.runtime is not None else None
             try:
                 if self.runtime is not None:
                     self.runtime.unload()
                 with self.lock:
                     self.items[identifier]["status"] = "running"
+                    self.items[identifier]["wait_reason"] = None
                     self.persist(self.items[identifier])
                 config = TrainConfig(**self.items[identifier]["config"])
                 result = train(config, controls["cancel"], controls["pause"], lambda e, job_id=identifier: self._emit(job_id, e))
@@ -161,6 +177,15 @@ class JobManager:
                     self.items[identifier].update(status="failed", error=f"{type(exc).__name__}: {exc}")
                     self.persist(self.items[identifier])
             finally:
+                if self.runtime is not None:
+                    self.runtime.unload()
+                    if previous is not None:
+                        try:
+                            self.runtime.load(**previous)
+                        except Exception as exc:
+                            with self.lock:
+                                self.items[identifier]["runtime_warning"] = f"Training completed, but the previous model could not be restored: {type(exc).__name__}: {exc}"
+                                self.persist(self.items[identifier])
                 self.operation_lock.release()
                 self.queue.task_done()
 
@@ -201,7 +226,15 @@ class JobManager:
             if not self.operation_lock.acquire(blocking=False):
                 return
             self.operation_lock.release()
-            config.resume = True
+            output = Path(config.output_dir)
+            state_path = output / "training_state.pt"
+            if config.resume and not state_path.is_file():
+                raise ValueError(f"Auto-training recipe requests resume but {state_path} is missing.")
+            config.resume = state_path.is_file()
+            if not config.resume and output.exists() and any(output.iterdir()):
+                raise ValueError(
+                    f"Auto-training refuses to overwrite nonempty output {output} without a resumable checkpoint."
+                )
             self.submit(config.to_dict(), source="auto")
             self.auto_state.update(last_fingerprint=fingerprint, last_attempt=now, last_error=None)
             write_json_atomic(self.directory / "auto_state.json", self.auto_state)
@@ -222,3 +255,7 @@ class JobManager:
         for controls in self.controls.values():
             controls["cancel"].set()
             controls["pause"].clear()
+        if self.worker.is_alive() and self.worker is not current_thread():
+            self.worker.join(timeout=5)
+        if self.auto.is_alive() and self.auto is not current_thread():
+            self.auto.join(timeout=2)

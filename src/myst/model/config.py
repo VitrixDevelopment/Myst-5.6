@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -28,18 +29,37 @@ class MystConfig:
     def __post_init__(self) -> None:
         if not self.tie_word_embeddings:
             raise ValueError("This release requires tied input/output embeddings.")
+        integer_fields = (
+            "vocab_size", "hidden_size", "num_hidden_layers", "num_attention_heads",
+            "num_key_value_heads", "intermediate_size", "max_position_embeddings",
+            "pad_token_id", "bos_token_id", "eos_token_id", "end_token_id",
+        )
+        for name in integer_fields:
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer.")
+        if self.vocab_size < 8:
+            raise ValueError("vocab_size must leave room for Myst's eight special tokens.")
+        if min(self.hidden_size, self.num_hidden_layers, self.num_attention_heads,
+               self.num_key_value_heads, self.intermediate_size) <= 0:
+            raise ValueError("Hidden, layer, head and intermediate counts must be positive.")
         if self.hidden_size % self.num_attention_heads:
             raise ValueError("hidden_size must be divisible by num_attention_heads.")
         if self.num_attention_heads % self.num_key_value_heads:
             raise ValueError("Query heads must be divisible by KV heads.")
-        if min(self.num_hidden_layers, self.num_key_value_heads, self.intermediate_size) <= 0:
-            raise ValueError("Layer, head and intermediate counts must be positive.")
+        if self.head_dim % 2:
+            raise ValueError("RoPE requires an even attention head dimension.")
         if self.intermediate_size % 128:
             raise ValueError("intermediate_size must be a multiple of 128.")
-        if not 0 <= min(self.pad_token_id, self.bos_token_id, self.eos_token_id, self.end_token_id) < self.vocab_size:
-            raise ValueError("Special token IDs must be inside the vocabulary.")
+        for name in ("pad_token_id", "bos_token_id", "eos_token_id", "end_token_id"):
+            if not 0 <= getattr(self, name) < self.vocab_size:
+                raise ValueError(f"{name} must be inside the vocabulary.")
         if self.max_position_embeddings < 2:
             raise ValueError("Context length must be at least two.")
+        for name in ("rms_norm_eps", "rope_theta", "initializer_range"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive.")
 
     @property
     def head_dim(self) -> int:

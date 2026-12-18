@@ -196,18 +196,23 @@ class MystModel(nn.Module):
     def forward(self, input_ids, attention_mask=None, position_ids=None, cache=None):
         x = self.embed_tokens(input_ids)
         past = cache.length if cache is not None else 0
+        width = input_ids.shape[1]
         if cache is not None and attention_mask is not None:
-            # A caller may pass the full mask; only cached keys plus this token exist.
-            attention_mask = attention_mask[:, :past + input_ids.shape[1]]
+            # Accept either a current-token mask or a full past+current mask. Cached
+            # batches are deliberately unpadded; once validated, positions come only
+            # from the cache offset (adding past to a full cumsum would double it).
+            if attention_mask.shape[1] == width and past:
+                attention_mask = torch.cat((attention_mask.new_ones((attention_mask.shape[0], past)), attention_mask), dim=1)
+            if attention_mask.shape[1] != past + width:
+                raise ValueError("Cached attention mask must cover current tokens or past plus current tokens.")
             if not bool(attention_mask.all().item()):
                 raise ValueError("Cached inference supports unpadded batches; use attention_mask=None for single-sequence chat.")
+            attention_mask = None
         if position_ids is None:
             if attention_mask is not None:
                 position_ids = (attention_mask.long().cumsum(-1) - 1).clamp_min(0)
-                if past:
-                    position_ids = position_ids[:, -input_ids.shape[1]:] + past
             else:
-                position_ids = torch.arange(past, past + input_ids.shape[1], device=x.device)
+                position_ids = torch.arange(past, past + width, device=x.device)
                 position_ids = position_ids.unsqueeze(0).expand(input_ids.shape[0], -1)
         if int(position_ids.max().item()) >= self.config.max_position_embeddings:
             raise ValueError("Position exceeds configured RoPE context.")

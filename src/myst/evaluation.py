@@ -28,6 +28,10 @@ def evaluate(runtime: ModelRuntime, dataset: str | Path, task: str = "gsm8k",
         raise RuntimeError("Load a checkpoint first.")
     if task not in ("gsm8k", "exact", "loss"):
         raise ValueError("Supported tasks: gsm8k, exact, loss.")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("Evaluation limit must be a positive integer.")
+    if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or max_new_tokens < 1:
+        raise ValueError("max_new_tokens must be a positive integer.")
     rows = list(read_jsonl(dataset))[:limit]
     if not rows:
         raise ValueError("Evaluation dataset is empty.")
@@ -68,7 +72,7 @@ def evaluate(runtime: ModelRuntime, dataset: str | Path, task: str = "gsm8k",
         "accuracy": correct / scored if task != "loss" and scored else None,
         "loss": sum(losses) / len(losses) if losses else None,
         "elapsed_seconds": time.monotonic() - began, "max_new_tokens": max_new_tokens,
-        "temperature": 0.0, "generated_at": time.time(),
+        "temperature": 0.0, "generated_at": time.time(), "predictions": predictions,
         "note": "Local measurement, not a comparable leaderboard submission. Audit contamination and task protocol.",
     }
     return result

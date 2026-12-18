@@ -27,6 +27,7 @@ flash = ["flash-attn>=2.7,<3"]
 # Deliberately isolated: Unsloth pins its own ML stack. See docs/ACCELERATION.md.
 unsloth = ["unsloth>=2025.5"]
 desktop = ["pywebview>=5.4,<7"]
+stream = ["datasets>=3.5,<5"]
 dev = ["pytest>=8,<10", "httpx>=0.27,<1", "ruff>=0.9,<1", "build>=1.2,<2"]
 
 [project.scripts]
