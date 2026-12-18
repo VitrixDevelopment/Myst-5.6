@@ -2,9 +2,11 @@
 
 ## Current release boundary
 
-Myst **0.1.0 developer previews do not include an MCP client, MCP server, automatic tool installation, or model-controlled device access**. The existing opt-in generated-Python checker is a separate verification feature, not an MCP integration. No model response can currently open a shell, change device settings, control peripherals, install software, or call an MCP tool.
+Myst **0.1.0 developer previews do not include an MCP client, MCP server, automatic tool installation, or model-controlled device access**. No model response can currently open a shell, change device settings, control peripherals, install software, or call an MCP tool.
 
-Future integrations should extend Myst without weakening its local-first and explicit-consent model. “Model control” must mean a model can **propose** an action for a person to review, not that it can autonomously take over a device.
+The release does include a separate, fixed four-tool verification loop. For an explicitly configured OpenAI-compatible chat/completions provider, and optionally for a local checkpoint using the experimental JSON-fence protocol, the model can request arithmetic evaluation, scene validation, response verification, or generated-Python tests. Schemas and argument/result sizes are validated locally, rounds are bounded, and recent-call audit entries record status and timing rather than raw argument payloads. These are first-party verification tools, not dynamically installed MCP tools. Arithmetic and structural checks run automatically when enabled; generated-Python behavioral execution still requires the separate explicit consent setting and is not a hostile-code security boundary.
+
+Future MCP integrations should extend Myst without weakening its local-first and explicit-consent model. “Model control” must mean a model can **propose** an action for a person to review, not that it can autonomously take over a device. The fixed verification loop must not be presented as evidence that the mediation controls below already exist.
 
 ## Required mediation architecture
 

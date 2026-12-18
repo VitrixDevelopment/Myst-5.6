@@ -23,7 +23,7 @@ export async function api(path, options = {}) {
 
 export function stripWorkbenchBlocks(text) {
   return String(text || '')
-    .replace(/```myst-(?:plan|test|check|scene)[ \t]*\r?\n[\s\S]*?```/g, '\n')
+    .replace(/```myst-(?:plan|test|check|scene|tool)[ \t]*\r?\n[\s\S]*?```/gi, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

@@ -1,4 +1,4 @@
-"""FastAPI application. Default deployment is loopback-only; no cloud calls."""
+"""FastAPI application. Loopback by default; cloud calls require explicit provider setup."""
 
 from __future__ import annotations
 
@@ -27,12 +27,21 @@ from pydantic import (
 )
 
 from myst import __version__
+from myst.agent import ToolLoop
 from myst.hardware import snapshot
 from myst.inference import ModelRuntime
 from myst.model.checkpoint import write_json_atomic
+from myst.model_api import (
+    LocalProviderAdapter,
+    OpenAICompatibleClient,
+    build_tool_prompt,
+    normalize_provider,
+    public_provider,
+)
 from myst.paths import state_home
 from myst.server.jobs import DEFAULT_SETTINGS, JobManager
 from myst.server.storage import Storage
+from myst.tools import ToolBroker
 from myst.verification import (
     VerificationEngine,
     build_verification_prompt,
@@ -51,6 +60,21 @@ class LoadModel(BaseModel):
     device: str = "auto"
     quantization: str = "auto"
     attention: str = "sdpa"
+
+
+class ProviderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["local", "openai_compatible"] | None = None
+    base_url: str | None = Field(default=None, max_length=2048)
+    model: str | None = Field(default=None, max_length=256)
+    api_key: str | None = Field(default=None, max_length=4096)
+    clear_api_key: StrictBool = False
+    timeout_seconds: StrictInt | None = Field(default=None, ge=5, le=120)
+    max_tool_rounds: StrictInt | None = Field(default=None, ge=1, le=6)
+    auto_tools: StrictBool | None = None
+    stream: StrictBool | None = None
+    local_tool_protocol: StrictBool | None = None
 
 
 class ConversationCreate(BaseModel):
@@ -163,6 +187,26 @@ def create_app(home: str | Path | None = None) -> FastAPI:
     manager = JobManager(directory, operation_lock, runtime, lambda: {**DEFAULT_SETTINGS, **storage.settings()})
     active_cancel: Event | None = None
     eval_dir = directory / "evaluations"
+    tool_audit: list[dict] = []
+    tool_audit_lock = Lock()
+
+    def provider_config() -> dict:
+        try:
+            return normalize_provider(storage.provider())
+        except (ValueError, TypeError):
+            # A damaged/old configuration must fail closed to the local runtime.
+            return normalize_provider({})
+
+    def record_tool_event(event: dict) -> None:
+        if event.get("event") != "tool_result":
+            return
+        with tool_audit_lock:
+            tool_audit.append({
+                "round": event.get("round"), "call_id": event.get("call_id"),
+                "name": event.get("name"), "status": event.get("status"),
+                "created_at": time.time(),
+            })
+            del tool_audit[:-100]
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -183,6 +227,7 @@ def create_app(home: str | Path | None = None) -> FastAPI:
     app.state.storage = storage
     app.state.runtime = runtime
     app.state.jobs = manager
+    app.state.tool_audit = tool_audit
 
     @app.middleware("http")
     async def local_origin_guard(request: Request, call_next):
@@ -214,16 +259,77 @@ def create_app(home: str | Path | None = None) -> FastAPI:
     def system():
         return snapshot()
 
+    @app.get("/api/provider")
+    def get_provider():
+        return public_provider(provider_config())
+
+    @app.put("/api/provider")
+    def put_provider(body: ProviderUpdate):
+        updates = body.model_dump(exclude_unset=True)
+        clear_key = updates.pop("clear_api_key", False)
+        api_key = updates.pop("api_key", None)
+        candidate = {**storage.provider(), **{key: value for key, value in updates.items() if value is not None}}
+        if clear_key:
+            candidate["api_key"] = ""
+        elif api_key is not None:
+            candidate["api_key"] = api_key
+        try:
+            normalized = normalize_provider(candidate)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        storage.update_provider(normalized)
+        return public_provider(normalized)
+
+    @app.post("/api/provider/test")
+    def test_provider():
+        config = provider_config()
+        if config["kind"] != "openai_compatible":
+            raise HTTPException(400, "Configure an OpenAI-compatible provider before testing it.")
+        if not operation_lock.acquire(blocking=False):
+            raise HTTPException(409, "Myst is busy with another operation.")
+        try:
+            return OpenAICompatibleClient(config).test_connection()
+        except Exception as exc:
+            raise HTTPException(400, f"{type(exc).__name__}: {exc}") from exc
+        finally:
+            operation_lock.release()
+
+    @app.get("/api/tools")
+    def list_tools():
+        config = provider_config()
+        current = {**DEFAULT_SETTINGS, **storage.settings()}
+        broker = ToolBroker(
+            generated_python_consent=current["generated_python_consent"],
+            timeout=current["verification_timeout_seconds"],
+        )
+        with tool_audit_lock:
+            recent = list(tool_audit[-30:])
+        return {
+            "definitions": broker.definitions(),
+            "auto_run": config["auto_tools"] and (
+                config["kind"] == "openai_compatible" or config["local_tool_protocol"]
+            ),
+            "provider": public_provider(config),
+            "recent_calls": recent,
+            "boundary": "Fixed local verification tools only; no shell, device, credential, or MCP execution.",
+        }
+
     @app.get("/api/model")
     def model_info():
-        return runtime.info()
+        result = runtime.info()
+        result["provider"] = public_provider(provider_config())
+        return result
 
     @app.post("/api/model/load")
     def load_model(body: LoadModel):
         if not operation_lock.acquire(blocking=False):
             raise HTTPException(409, "Training or generation is active. Wait for it to finish.")
         try:
-            return runtime.load(body.path, body.device, body.quantization, body.attention)
+            result = runtime.load(body.path, body.device, body.quantization, body.attention)
+            current_provider = storage.provider()
+            if current_provider.get("kind", "local") != "local":
+                storage.update_provider(normalize_provider({**current_provider, "kind": "local"}))
+            return result
         except Exception as exc:
             raise HTTPException(400, f"{type(exc).__name__}: {exc}") from exc
         finally:
@@ -297,8 +403,11 @@ def create_app(home: str | Path | None = None) -> FastAPI:
         conversation = storage.get_conversation(body.conversation_id)
         if conversation is None:
             raise HTTPException(404, "Conversation not found")
-        if runtime.model is None:
-            raise HTTPException(409, "No model loaded. Open Model setup and load a checkpoint.")
+        provider = provider_config()
+        api_active = provider["kind"] == "openai_compatible"
+        local_tools = provider["kind"] == "local" and provider["auto_tools"] and provider["local_tool_protocol"]
+        if not api_active and runtime.model is None:
+            raise HTTPException(409, "No model loaded. Open Model setup and load a checkpoint or configure a model API.")
         if not operation_lock.acquire(blocking=False):
             raise HTTPException(409, "Myst is busy with another operation.")
         worker_started = False
@@ -313,38 +422,52 @@ def create_app(home: str | Path | None = None) -> FastAPI:
             engine = VerificationEngine(current["verification_timeout_seconds"],
                                         generated_python_consent=current["generated_python_consent"])
             intents = classify_request(body.content, body.mode)
-            system_prompt = build_verification_prompt(
-                current["system_prompt"], intents,
-                generated_python_consent=current["generated_python_consent"],
-            )
-            messages = [{"role": "system", "content": system_prompt}]
+
+            def make_prompt(compact: bool = False) -> str:
+                base = build_verification_prompt(
+                    current["system_prompt"], intents, compact=compact,
+                    generated_python_consent=current["generated_python_consent"],
+                )
+                return build_tool_prompt(
+                    base, native=api_active,
+                    enabled=provider["auto_tools"] and (api_active or local_tools),
+                )
+
+            messages = [{"role": "system", "content": make_prompt()}]
             messages.extend({"role": message["role"], "content": message["content"]}
                             for message in conversation["messages"][-64:] if message["role"] in ("user", "assistant"))
             messages.append({"role": "user", "content": body.content})
             prepared = None
             preparation_error = None
-            for compact in (False, True):
-                messages[0]["content"] = build_verification_prompt(
-                    current["system_prompt"], intents, compact=compact,
-                    generated_python_consent=current["generated_python_consent"],
-                )
-                try:
-                    prepared = runtime.prepare_messages(messages, **options)
-                    break
-                except Exception as exc:
-                    preparation_error = exc
-                    if "exceeds context" not in str(exc) or compact:
+            if not api_active:
+                for compact in (False, True):
+                    messages[0]["content"] = make_prompt(compact)
+                    try:
+                        prepared = runtime.prepare_messages(messages, **options)
                         break
-            if prepared is None:
-                report = engine.preflight(body.content, body.mode, context=runtime.context,
-                                          max_new_tokens=options["max_new_tokens"], preparation_error=str(preparation_error))
-                status = 413 if "exceeds context" in str(preparation_error) else 400
-                return JSONResponse({"detail": str(preparation_error), "verification": report}, status_code=status)
-            preflight = engine.preflight(
-                body.content, body.mode, prompt_tokens=prepared.prompt_tokens,
-                context=runtime.context, max_new_tokens=options["max_new_tokens"],
-                dropped_messages=prepared.dropped_messages,
-            )
+                    except Exception as exc:
+                        preparation_error = exc
+                        if "exceeds context" not in str(exc) or compact:
+                            break
+                if prepared is None:
+                    report = engine.preflight(body.content, body.mode, context=runtime.context,
+                                              max_new_tokens=options["max_new_tokens"], preparation_error=str(preparation_error))
+                    status = 413 if "exceeds context" in str(preparation_error) else 400
+                    return JSONResponse({"detail": str(preparation_error), "verification": report}, status_code=status)
+                preflight = engine.preflight(
+                    body.content, body.mode, prompt_tokens=prepared.prompt_tokens,
+                    context=runtime.context, max_new_tokens=options["max_new_tokens"],
+                    dropped_messages=prepared.dropped_messages,
+                )
+                generation_messages = prepared.messages
+            else:
+                # Provider tokenization/context is remote.  The local preflight
+                # still checks the request and reports that remote context was
+                # not independently measured rather than inventing a token count.
+                preflight = engine.preflight(
+                    body.content, body.mode, max_new_tokens=options["max_new_tokens"],
+                )
+                generation_messages = messages
             if preflight["status"] == "failed":
                 return JSONResponse({"detail": "Request preflight failed.", "verification": preflight}, status_code=400)
             storage.add_message(body.conversation_id, "user", body.content)
@@ -355,43 +478,70 @@ def create_app(home: str | Path | None = None) -> FastAPI:
             queue: asyncio.Queue = asyncio.Queue()
             loop = asyncio.get_running_loop()
 
+            def emit(event: dict) -> None:
+                record_tool_event(event)
+                loop.call_soon_threadsafe(queue.put_nowait, event)
+
             def worker():
                 nonlocal active_cancel
                 text = ""
                 done_event = None
                 try:
-                    for event in runtime.generate(prepared.messages, cancel_event=cancel, **options):
-                        if event["event"] == "token":
-                            text = event["text"] if event.get("replace") else text + event["text"]
-                            loop.call_soon_threadsafe(queue.put_nowait, event)
-                        elif event["event"] == "done":
-                            text = event["text"]
-                            done_event = event
+                    if api_active or local_tools:
+                        broker = ToolBroker(
+                            generated_python_consent=current["generated_python_consent"],
+                            timeout=current["verification_timeout_seconds"],
+                        )
+                        adapter = (OpenAICompatibleClient(provider) if api_active
+                                   else LocalProviderAdapter(runtime))
+                        tool_loop = ToolLoop(
+                            broker,
+                            auto_tools=provider["auto_tools"],
+                            max_rounds=provider["max_tool_rounds"],
+                            message_style="openai" if api_active else "myst",
+                            provider="openai_compatible" if api_active else "local",
+                        )
+                        done_event = tool_loop.run(
+                            generation_messages, adapter.complete, options=options,
+                            cancel_event=cancel, emit=emit,
+                        )
+                        text = done_event["text"]
+                    else:
+                        for event in runtime.generate(generation_messages, cancel_event=cancel, **options):
+                            if event["event"] == "token":
+                                text = event["text"] if event.get("replace") else text + event["text"]
+                                emit(event)
+                            elif event["event"] == "done":
+                                text = event["text"]
+                                done_event = event
                     if done_event is not None:
                         if done_event["finish_reason"] == "cancelled" and not text:
                             report = {**preflight, "status": "unverified",
                                       "scope": "Generation was cancelled before a response was produced."}
                         else:
-                            loop.call_soon_threadsafe(queue.put_nowait, {"event": "verifying", "verification_id": preflight["id"]})
+                            emit({"event": "verifying", "verification_id": preflight["id"]})
                             report = engine.verify_response(body.content, text, body.mode, preflight)
                         done_event.update(text=text, display_text=strip_workbench_blocks(text),
-                                          verification=report, dropped_messages=prepared.dropped_messages)
-                        loop.call_soon_threadsafe(queue.put_nowait, done_event)
+                                          verification=report,
+                                          dropped_messages=prepared.dropped_messages if prepared else 0)
+                        emit(done_event)
                         if text:
                             storage.add_message(body.conversation_id, "assistant", text, done_event)
                 except Exception as exc:
+                    if not text:
+                        text = getattr(exc, "partial_text", "")
                     detail = f"{type(exc).__name__}: {exc}"
                     if text:
                         partial_report = {**preflight, "status": "unverified",
                                           "scope": "Generation stopped before response verification completed."}
                         storage.add_message(body.conversation_id, "assistant", text,
                                             {"partial": True, "error": detail, "verification": partial_report})
-                    loop.call_soon_threadsafe(queue.put_nowait, {"event": "error", "detail": detail})
+                    emit({"event": "error", "detail": detail})
                 finally:
                     if active_cancel is cancel:
                         active_cancel = None
                     operation_lock.release()
-                    loop.call_soon_threadsafe(queue.put_nowait, {"event": "__end__"})
+                    emit({"event": "__end__"})
 
             try:
                 Thread(target=worker, name="myst-generation", daemon=True).start()

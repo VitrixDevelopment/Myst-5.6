@@ -15,6 +15,7 @@ from .scene import evaluate_expression, validate_scene
 
 MODES = ("auto", "reasoning", "code", "scene")
 WORKBENCH_LANGUAGES = {"myst-plan", "myst-test", "myst-check", "myst-scene"}
+_DISPLAY_WORKBENCH_LANGUAGES = WORKBENCH_LANGUAGES | {"myst-tool"}
 RESERVED_TOKENS = ("<pad>", "<bos>", "<eos>", "<|system|>", "<|user|>", "<|assistant|>", "<|end|>", "<|tool|>")
 _FENCE = re.compile(r"```([A-Za-z0-9_+-]+)[ \t]*\r?\n(.*?)```", re.DOTALL)
 _NUMBER = r"[-+]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?"
@@ -78,7 +79,7 @@ def strip_workbench_blocks(response: str) -> str:
     """Hide machine-readable artifacts while leaving the answer and Python code visible."""
 
     def replace(match: re.Match) -> str:
-        return "\n" if match.group(1).lower() in WORKBENCH_LANGUAGES else match.group(0)
+        return "\n" if match.group(1).lower() in _DISPLAY_WORKBENCH_LANGUAGES else match.group(0)
 
     cleaned = _FENCE.sub(replace, response)
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()

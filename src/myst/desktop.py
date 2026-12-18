@@ -97,6 +97,33 @@ def _run_smoke(report_path: Path | None) -> int:
     return 0 if result["status"] == "ok" else 1
 
 
+class DesktopBridge:
+    """Small native window API exposed only to the local Myst webview."""
+
+    def __init__(self, window=None):
+        self._window = window
+        self._maximized = False
+
+    def attach(self, window) -> None:
+        self._window = window
+
+    def minimize(self) -> bool:
+        self._window.minimize()
+        return True
+
+    def toggle_maximize(self) -> bool:
+        if self._maximized:
+            self._window.restore()
+        else:
+            self._window.maximize()
+        self._maximized = not self._maximized
+        return True
+
+    def close(self) -> bool:
+        self._window.destroy()
+        return True
+
+
 def _run_desktop() -> int:
     try:
         webview = importlib.import_module("webview")
@@ -105,8 +132,12 @@ def _run_desktop() -> int:
     server, thread, url = _start_server()
     try:
         _wait_for_health(url)
-        webview.create_window("Myst", url, width=1280, height=860, min_size=(900, 640),
-                              background_color="#0B0D10")
+        bridge = DesktopBridge()
+        window = webview.create_window(
+            "Myst", url, width=1280, height=860, min_size=(900, 640),
+            background_color="#0B0D10", frameless=True, easy_drag=True, js_api=bridge,
+        )
+        bridge.attach(window)
         webview.start()
     finally:
         _stop_server(server, thread)
