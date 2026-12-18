@@ -133,4 +133,4 @@ tests/                CPU tests; GPU tests are marked and skip without CUDA
 
 ## License
 
-Code is Apache-2.0. Model weights produced from your data are your responsibility; dataset licenses and notices still apply. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Code is Polyform noncommercial. Model weights produced from your data are your responsibility; dataset licenses and notices still apply. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
