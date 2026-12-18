@@ -22,7 +22,7 @@ def test_headless_smoke_checks_api_ui_and_clean_shutdown(tmp_path, monkeypatch):
     assert result["app"] == "Myst"
     assert result["status"] == "ok"
     assert result["mode"] == "source"
-    assert result["health"] == {"status": "ok", "version": "0.1.0"}
+    assert result["health"] == {"status": "ok", "version": "0.1.1"}
     assert result["checks"] == {
         "desktop_imports": "passed",
         "loopback_api": "passed",

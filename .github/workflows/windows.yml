@@ -18,12 +18,12 @@ on:
       release_tag:
         description: New tag to create (must not already exist)
         required: false
-        default: v0.1.0
+        default: v0.1.1
         type: string
       release_title:
         description: GitHub release title
         required: false
-        default: Myst 0.1.0 — Developer Preview
+        default: Myst 0.1.1 — Developer Preview
         type: string
   push:
     branches: ["arena/**"]
@@ -195,8 +195,8 @@ jobs:
           RELEASE_TITLE: ${{ inputs.release_title }}
         run: |
           set -euo pipefail
-          RELEASE_TAG="${RELEASE_TAG:-v0.1.0}"
-          RELEASE_TITLE="${RELEASE_TITLE:-Myst 0.1.0 — Developer Preview}"
+          RELEASE_TAG="${RELEASE_TAG:-v0.1.1}"
+          RELEASE_TITLE="${RELEASE_TITLE:-Myst 0.1.1 — Developer Preview}"
           [[ "$RELEASE_TAG" =~ ^v[0-9A-Za-z][0-9A-Za-z._-]*$ ]]
           test -n "$RELEASE_TITLE"
           gh release create "$RELEASE_TAG" \
@@ -216,7 +216,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          RELEASE_TAG="${RELEASE_TAG:-v0.1.0}"
+          RELEASE_TAG="${RELEASE_TAG:-v0.1.1}"
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > release/published.json
           python - <<'PY'
           import json
