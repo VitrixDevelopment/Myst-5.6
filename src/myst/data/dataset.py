@@ -48,6 +48,8 @@ class PackedDataset:
 
     def __init__(self, paths: list[str | Path], sequence_length: int, seed: int = 3407,
                  weights: list[float] | None = None):
+        if isinstance(sequence_length, bool) or not isinstance(sequence_length, int) or sequence_length <= 0:
+            raise ValueError("sequence_length must be a positive integer.")
         self.sequence_length = sequence_length
         self.seed = seed
         self.arrays = [np.memmap(p, dtype="<u4", mode="r") for p in paths]
@@ -55,9 +57,16 @@ class PackedDataset:
             raise ValueError("Every token pack must contain more than sequence_length tokens.")
         if weights is None:
             weights = [len(a) / sum(map(len, self.arrays)) for a in self.arrays]
-        if len(weights) != len(paths) or any(w < 0 for w in weights) or sum(weights) <= 0:
-            raise ValueError("Mixture weights must be nonnegative and match the input files.")
-        self.weights = np.asarray(weights, dtype=np.float64) / sum(weights)
+        if len(weights) != len(paths):
+            raise ValueError("Mixture weights must match the input files.")
+        try:
+            normalized = np.asarray(weights, dtype=np.float64)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Mixture weights must be numeric.") from exc
+        total = float(normalized.sum())
+        if not np.isfinite(normalized).all() or not np.isfinite(total) or (normalized < 0).any() or total <= 0:
+            raise ValueError("Mixture weights must be finite, nonnegative, and have a positive sum.")
+        self.weights = normalized / total
 
     def batch(self, microstep: int, batch_size: int) -> dict[str, torch.Tensor]:
         rows = []

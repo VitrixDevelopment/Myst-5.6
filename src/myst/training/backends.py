@@ -43,9 +43,15 @@ def training_dtype(config: TrainConfig, device: str):
 
 
 def _native(config: TrainConfig, device: str, dtype: torch.dtype):
-    source = config.base_checkpoint or config.tokenizer_dir
+    if config.stream and not config.base_checkpoint and not config.tokenizer_dir:
+        from myst.data.streaming import ensure_stream_tokenizer
+        source = ensure_stream_tokenizer(
+            config.stream, Path(config.output_dir) / "tokenizer", resume=config.resume,
+        )
+    else:
+        source = config.base_checkpoint or config.tokenizer_dir
     if not source:
-        raise ValueError("Provide a tokenizer directory or base checkpoint.")
+        raise ValueError("Provide a tokenizer directory, base checkpoint, or stream tokenizer setup.")
     tokenizer = MystTokenizer.load(source)
     resume_weights = Path(config.output_dir) / "model.safetensors"
     weight_source = config.output_dir if config.resume and resume_weights.exists() else config.base_checkpoint

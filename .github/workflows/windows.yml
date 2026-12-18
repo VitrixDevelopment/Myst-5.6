@@ -1,17 +1,52 @@
 name: Windows desktop
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish an existing tested artifact instead of rebuilding
+        required: false
+        default: false
+        type: boolean
+      run_id:
+        description: Successful Windows desktop run whose release artifact will be published
+        required: false
+        type: string
+      source_sha:
+        description: Full source commit SHA that produced run_id
+        required: false
+        type: string
+      release_tag:
+        description: New tag to create (must not already exist)
+        required: false
+        default: v0.1.0
+        type: string
+      release_title:
+        description: GitHub release title
+        required: false
+        default: Myst 0.1.0 — Developer Preview
+        type: string
   push:
     branches: ["arena/**"]
     paths:
       - "src/**"
       - "frontend/**"
       - "packaging/**"
+      - "scripts/**"
       - "pyproject.toml"
       - ".github/workflows/windows.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myst-windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
+    if: ${{ !inputs.publish_release }}
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,21 +60,186 @@ jobs:
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[desktop]"
-          pip install pyinstaller
+          pip install -r packaging/requirements.txt
       - name: Build frontend
         run: |
           cd frontend
           npm ci
           npm run build
-      - name: Build portable executable
+      - name: Build standalone and portable executables
         run: pyinstaller --noconfirm packaging/myst.spec
-      - name: Verify packaged executable
-        run: |
-          if (!(Test-Path dist/Myst/Myst.exe)) { throw "Myst.exe missing" }
-          if (!(Test-Path dist/Myst/_internal/myst/server/static/index.html)) { throw "UI assets missing" }
+      - name: Launch and verify both packaged executables
+        run: .\scripts\verify_windows_build.ps1
+      - name: Package release assets and checksums
+        run: .\scripts\package_windows_release.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Myst-Windows-x64-CPU
           path: dist/Myst/
           compression-level: 6
           if-no-files-found: error
+      - name: Upload release-ready assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: Myst-Windows-x64-CPU-release
+          path: |
+            dist/Myst.exe
+            dist/Myst-Windows-x64-CPU.zip
+            dist/SHA256SUMS.txt
+            dist/portable-smoke.json
+            dist/standalone-smoke.json
+          compression-level: 6
+          if-no-files-found: error
+
+  publish:
+    name: Verify and publish Myst release
+    needs: build
+    if: ${{ always() && ((inputs.publish_release && needs.build.result == 'skipped') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]') && needs.build.result == 'success')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm the tested run and exact source SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          EXPECTED_SHA: ${{ inputs.source_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            RUN_ID="$GITHUB_RUN_ID"
+            EXPECTED_SHA="$GITHUB_SHA"
+          fi
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          RUN_RECORD="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json headSha,name,status --jq '[.headSha,.name,.status] | join("|")')"
+          IFS='|' read -r ACTUAL_SHA WORKFLOW_NAME RUN_STATUS <<< "$RUN_RECORD"
+          test "$ACTUAL_SHA" = "$EXPECTED_SHA"
+          test "$WORKFLOW_NAME" = "Windows desktop"
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            test "$RUN_ID" = "$GITHUB_RUN_ID"
+            test "$RUN_STATUS" = "in_progress"
+          else
+            CONCLUSION="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json conclusion --jq .conclusion)"
+            test "$CONCLUSION" = "success"
+            test "$RUN_STATUS" = "completed"
+          fi
+          echo "SOURCE_SHA=$EXPECTED_SHA" >> "$GITHUB_ENV"
+          echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name Myst-Windows-x64-CPU-release --dir release
+      - name: Verify executable, portable archive, checksums, and smoke reports
+        run: |
+          set -euo pipefail
+          cd release
+          sed -i 's/\r$//' SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          python - <<'PY'
+          import json
+          import struct
+          import zipfile
+          from pathlib import Path
+
+          root = Path('.')
+          required_checks = {'desktop_imports', 'loopback_api', 'ui_assets', 'clean_shutdown'}
+          for name in ('portable-smoke.json', 'standalone-smoke.json'):
+              report = json.loads((root / name).read_text())
+              assert report['app'] == 'Myst', report
+              assert report['status'] == 'ok', report
+              assert report['mode'] == 'packaged', report
+              assert report['health']['status'] == 'ok', report
+              assert all(report['checks'].get(check) == 'passed' for check in required_checks), report
+              print(name, json.dumps(report, sort_keys=True))
+
+          executable = root / 'Myst.exe'
+          assert executable.stat().st_size > 1_000_000
+          with executable.open('rb') as handle:
+              header = handle.read(4096)
+              assert header[:2] == b'MZ'
+              pe_offset = struct.unpack_from('<I', header, 0x3C)[0]
+              handle.seek(pe_offset)
+              assert handle.read(4) == b'PE\0\0'
+
+          archive_path = root / 'Myst-Windows-x64-CPU.zip'
+          assert archive_path.stat().st_size > 1_000_000
+          with zipfile.ZipFile(archive_path) as archive:
+              names = set(archive.namelist())
+              assert not any(name.startswith('/') or '..' in Path(name).parts for name in names)
+              required = {
+                  'Myst/Myst.exe',
+                  'Myst/_internal/myst/server/static/index.html',
+                  'Myst/_internal/myst/server/static/assets/myst.svg',
+              }
+              assert required <= names, required - names
+              assert archive.testzip() is None
+          print('Myst.exe bytes:', executable.stat().st_size)
+          print('Portable ZIP bytes:', archive_path.stat().st_size)
+          print('PE, ZIP, checksum, and packaged smoke verification passed')
+          PY
+      - name: Prepare release notes
+        run: |
+          set -euo pipefail
+          {
+            cat .github/RELEASE_NOTES.md
+            printf '\n---\n\n**Source commit:** `%s`  \n**Verified Windows build:** %s\n' \
+              "$SOURCE_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          } > release/NOTES.md
+      - name: Publish the Myst developer prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TITLE: ${{ inputs.release_title }}
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="${RELEASE_TAG:-v0.1.0}"
+          RELEASE_TITLE="${RELEASE_TITLE:-Myst 0.1.0 — Developer Preview}"
+          [[ "$RELEASE_TAG" =~ ^v[0-9A-Za-z][0-9A-Za-z._-]*$ ]]
+          test -n "$RELEASE_TITLE"
+          gh release create "$RELEASE_TAG" \
+            release/Myst.exe \
+            release/Myst-Windows-x64-CPU.zip \
+            release/SHA256SUMS.txt \
+            release/portable-smoke.json \
+            release/standalone-smoke.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$SOURCE_SHA" \
+            --title "$RELEASE_TITLE" \
+            --notes-file release/NOTES.md \
+            --prerelease
+      - name: Confirm the release and Myst.exe asset exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="${RELEASE_TAG:-v0.1.0}"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > release/published.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          release = json.loads(Path('release/published.json').read_text())
+          assert release['draft'] is False
+          assert release['prerelease'] is True
+          assets = {asset['name']: asset for asset in release['assets']}
+          required = {
+              'Myst.exe', 'Myst-Windows-x64-CPU.zip', 'SHA256SUMS.txt',
+              'portable-smoke.json', 'standalone-smoke.json',
+          }
+          assert required <= assets.keys(), required - assets.keys()
+          assert all(assets[name]['size'] > 0 for name in required)
+          print(json.dumps({
+              'url': release['html_url'],
+              'tag': release['tag_name'],
+              'target': release['target_commitish'],
+              'assets': {name: assets[name]['size'] for name in sorted(required)},
+          }, indent=2))
+          PY
+          TARGET_SHA="$(python -c 'import json; print(json.load(open("release/published.json"))["target_commitish"])')"
+          ACTUAL_SHA="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TARGET_SHA" --jq .sha)"
+          test "$ACTUAL_SHA" = "$SOURCE_SHA"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft,isPrerelease

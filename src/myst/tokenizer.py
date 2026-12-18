@@ -11,7 +11,7 @@ from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
 SPECIAL_TOKENS = ["<pad>", "<bos>", "<eos>", "<|system|>", "<|user|>", "<|assistant|>", "<|end|>", "<|tool|>"]
 PAD, BOS, EOS, SYSTEM, USER, ASSISTANT, END, TOOL = range(8)
-DEFAULT_SYSTEM = "You are Myst, a local coding and reasoning assistant. Give accurate, concise answers. Explain important steps and assumptions. State uncertainty. Never claim to have executed code unless a trusted tool actually did."
+DEFAULT_SYSTEM = "You are Myst, a local coding and reasoning assistant. Be accurate, concise, and state uncertainty. Never claim unrun checks passed."
 CHAT_TEMPLATE = """{{ bos_token }}{% for message in messages %}{% if message['role'] == 'system' %}{{ '<|system|>\\n' + message['content'] + '<|end|>\\n' }}{% elif message['role'] == 'user' %}{{ '<|user|>\\n' + message['content'] + '<|end|>\\n' }}{% elif message['role'] == 'assistant' %}{{ '<|assistant|>\\n' + message['content'] + '<|end|>\\n' }}{% else %}{{ raise_exception('Unsupported role') }}{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '<|assistant|>\\n' }}{% endif %}"""
 
 
@@ -23,6 +23,8 @@ def render_chat(messages: list[dict], add_generation_prompt: bool = True) -> str
         role, content = message.get("role"), message.get("content")
         if role not in ("system", "user", "assistant") or not isinstance(content, str):
             raise ValueError("Messages require a supported role and string content.")
+        if any(token in content for token in SPECIAL_TOKENS):
+            raise ValueError("Message content contains a reserved chat token; quote it without the literal control token.")
         if role == "system" and i != 0:
             raise ValueError("The system message must come first.")
         parts.append(f"<|{role}|>\n{content}<|end|>\n")
