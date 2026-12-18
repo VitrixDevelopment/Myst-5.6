@@ -14,7 +14,7 @@ try {
         "dist/Myst/Myst.exe",
         "dist/Myst.exe",
         "dist/Myst/_internal/myst/server/static/index.html",
-        "dist/Myst/_internal/myst/server/static/myst.svg"
+        "dist/Myst/_internal/myst/server/static/assets/myst.svg"
     )
     foreach ($path in $required) {
         if (!(Test-Path $path)) { throw "Required build output is missing: $path" }
