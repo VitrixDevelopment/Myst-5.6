@@ -1,4 +1,4 @@
-# PyInstaller spec: CPU desktop shell. Model weights remain external.
+# PyInstaller spec: standalone and portable CPU desktop shells. Weights stay external.
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
@@ -15,7 +15,7 @@ hidden = [
     "uvicorn.loops.auto", "uvicorn.protocols", "uvicorn.protocols.http",
     "uvicorn.protocols.http.auto", "uvicorn.protocols.websockets",
     "uvicorn.protocols.websockets.auto", "uvicorn.lifespan", "uvicorn.lifespan.on",
-    "webview.platforms.edgechromium", "clr_loader", "pythonnet",
+    "webview", "webview.platforms.edgechromium", "clr_loader", "pythonnet",
 ]
 a = Analysis(
     [str(root / "packaging" / "desktop_entry.py")],
@@ -25,6 +25,19 @@ a = Analysis(
     ], noarchive=False,
 )
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Myst", console=False,
-          disable_windowed_traceback=False, icon=None)
-coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Myst")
+exe_options = {
+    "console": False,
+    "disable_windowed_traceback": False,
+    "icon": str(root / "packaging" / "myst.ico"),
+    "version": str(root / "packaging" / "myst_version.txt"),
+}
+
+# dist/Myst/Myst.exe plus _internal: portable folder; keep the folder together.
+portable_exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Myst", **exe_options)
+coll = COLLECT(portable_exe, a.binaries, a.datas, strip=False, upx=False, name="Myst")
+
+# A distinct internal name keeps PKG archives separate. The verification script
+# renames the final launcher to dist/Myst.exe after PyInstaller finishes.
+standalone_exe = EXE(
+    pyz, a.scripts, a.binaries, a.datas, [], name="Myst-standalone", **exe_options,
+)

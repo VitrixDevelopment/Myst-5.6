@@ -41,6 +41,10 @@ The native model is original code with a standard tensor layout. QLoRA and Unslo
 
 `TrainConfig.stream` is an explicit native-pretraining alternative to `train_files`/`eval_files`. The lazy Hugging Face datasets import is always called with `streaming=True` and a full revision SHA. Independent train/validation iterators route records by a deterministic hash. `StreamingTokenDataset` clones the tokenizer backend, caps encoder input and document tokens, appends EOS, and retains only sequential window tokens plus a bounded remainder. `CachedEvaluationDataset` reuses a bounded heldout cache for comparable evaluations. Checkpoint state includes record cursors, token buffers, and that cache, with cross-field bounds checks on restore; resume re-reads the pinned prefix rather than creating a local corpus. Automatic tokenizer creation is separately bounded and stores provenance under the run directory. These bounds do not include the Hugging Face client's own metadata or source-record allocations.
 
+## Future MCP and device-tool boundary
+
+MCP and model-controlled device access are not implemented in this release. The planned extension is a deny-by-default broker between structured model proposals and isolated tool adapters, with per-server opt-in, per-action approval for side effects, bounded results, and local audit records. See [Future MCP and device-tool integrations](MCP.md); model output must never grant itself device permissions.
+
 ## Verified workbench request flow
 
 1. FastAPI validates the request and acquires the single model-operation lock. Preparation failures release the lock; a started generation worker releases it in `finally`.

@@ -26,6 +26,10 @@ The portable Windows executable reports generated behavioral checks as `unverifi
 
 Benchmark evaluation does not execute generated code. Add a separately designed, operating-system-level isolated benchmark sandbox before running untrusted execution-based coding benchmarks.
 
+## MCP and device access
+
+This release has no MCP execution or model-controlled device access. Future tools must use the deny-by-default mediation design in [MCP.md](MCP.md): structured proposals, server allowlists, schema validation, per-action approval for side effects, isolated adapters, bounded/untrusted results, and audit logs. Model output must never install servers, expand its own permissions, or silently control a device.
+
 ## Automatic training
 
 Auto-training is off by default and requires both its enable switch and separate explicit consent, a prepared local recipe, and platform resource/idle checks. It never silently downloads a curriculum or replaces the active chat model. Candidate checkpoints require review before promotion.

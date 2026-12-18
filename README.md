@@ -17,7 +17,8 @@ Myst is an original model implementation and training system—not a renamed pre
 - **Per-request Python reports:** structural preflight/response checks for every chat, plus intent-specific arithmetic, code, and scene checks. Skipped and unexecuted behavior is labeled honestly.
 - **Interactive 3D Lab:** five Python-generated presets and validated custom scenes with orbit/pan/zoom, PNG export, and data-only JSON export.
 - **Opt-in generated Python execution:** off by default; static checks always run, while behavioral execution requires explicit consent in Settings.
-- **Windows `.exe`:** PyInstaller spec and GitHub Actions workflow build a portable CPU desktop folder.
+- **Windows `Myst.exe`:** branded standalone and portable CPU builds with application metadata, packaged startup smoke tests, ZIP packaging, and SHA-256 checksums.
+- **Future MCP/device tools:** a deny-by-default, consent-mediated design is documented in [docs/MCP.md](docs/MCP.md); MCP execution and autonomous device control are **not included** in this release.
 
 ## Quick start: development
 
@@ -51,7 +52,13 @@ Open `http://127.0.0.1:8000`. The API is loopback-only by default.
 .\scripts\build_windows.ps1
 ```
 
-Output: `dist/Myst/Myst.exe` plus runtime files. Keep the folder together. The `Windows desktop` GitHub Actions workflow builds the same CPU-only artifact. Model weights are external; load a checkpoint directory in the UI.
+Outputs:
+
+- `dist/Myst.exe` — standalone launcher with an embedded runtime.
+- `dist/Myst-Windows-x64-CPU.zip` — portable `Myst/` folder; extract to an empty folder and run `Myst/Myst.exe`.
+- `dist/SHA256SUMS.txt` — hashes for both release files.
+
+The build launches both executables with `--smoke` to verify packaged imports, the loopback API, Myst UI assets, and clean shutdown. The `Windows desktop` GitHub Actions workflow runs the same verification and uploads release-ready assets. Builds are unsigned, so Windows SmartScreen may warn. Model weights are external; load a checkpoint directory in the UI.
 
 For NVIDIA training, run `.\scripts\setup_windows.ps1 -Gpu`, then install optional accelerators in compatible environments. See [docs/WINDOWS.md](docs/WINDOWS.md) and [docs/ACCELERATION.md](docs/ACCELERATION.md).
 

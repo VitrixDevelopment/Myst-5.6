@@ -411,6 +411,9 @@ function SettingsPage({ settings, setSettings, system }) {
       <Toggle label="Require AC power" checked={settings.require_ac !== false} onChange={value => update('require_ac', value)}/>
       <div className="info-note"><ShieldCheck size={16}/><span>Checkpoints are candidates. Review heldout evaluation before promoting a model. Auto-training resumes only an existing checkpoint and refuses nonempty incomplete output. Windows idle detection is used; other platforms do not auto-start.</span></div>
     </div>
+    <div className="panel"><h2>Tools & device access</h2><p className="muted">MCP execution and model-controlled device access are not included in this release.</p>
+      <div className="info-note"><ShieldCheck size={16}/><span>Future integrations will require explicit per-server consent and per-action approval for side effects, with schema validation, isolation, and audit logs. Models will not be able to install tools or grant themselves device permissions.</span></div>
+    </div>
     <div className="panel"><h2>Runtime</h2><pre className="system-json">{JSON.stringify(system, null, 2)}</pre></div>
   </section>;
 }

@@ -7,11 +7,17 @@ on:
       - "src/**"
       - "frontend/**"
       - "packaging/**"
+      - "scripts/**"
       - "pyproject.toml"
       - ".github/workflows/windows.yml"
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,21 +31,33 @@ jobs:
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[desktop]"
-          pip install pyinstaller
+          pip install -r packaging/requirements.txt
       - name: Build frontend
         run: |
           cd frontend
           npm ci
           npm run build
-      - name: Build portable executable
+      - name: Build standalone and portable executables
         run: pyinstaller --noconfirm packaging/myst.spec
-      - name: Verify packaged executable
-        run: |
-          if (!(Test-Path dist/Myst/Myst.exe)) { throw "Myst.exe missing" }
-          if (!(Test-Path dist/Myst/_internal/myst/server/static/index.html)) { throw "UI assets missing" }
+      - name: Launch and verify both packaged executables
+        run: .\scripts\verify_windows_build.ps1
+      - name: Package release assets and checksums
+        run: .\scripts\package_windows_release.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Myst-Windows-x64-CPU
           path: dist/Myst/
+          compression-level: 6
+          if-no-files-found: error
+      - name: Upload release-ready assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: Myst-Windows-x64-CPU-release
+          path: |
+            dist/Myst.exe
+            dist/Myst-Windows-x64-CPU.zip
+            dist/SHA256SUMS.txt
+            dist/portable-smoke.json
+            dist/standalone-smoke.json
           compression-level: 6
           if-no-files-found: error
