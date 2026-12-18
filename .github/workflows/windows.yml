@@ -18,7 +18,7 @@ on:
       release_tag:
         description: New tag to create (must not already exist)
         required: false
-        default: v0.1.0-dev.1
+        default: v0.1.0
         type: string
       release_title:
         description: GitHub release title
@@ -93,7 +93,8 @@ jobs:
 
   publish:
     name: Verify and publish Myst release
-    if: ${{ inputs.publish_release }}
+    needs: build
+    if: ${{ always() && ((inputs.publish_release && needs.build.result == 'skipped') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]') && needs.build.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -106,16 +107,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
           EXPECTED_SHA: ${{ inputs.source_sha }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            RUN_ID="$GITHUB_RUN_ID"
+            EXPECTED_SHA="$GITHUB_SHA"
+          fi
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
-          RUN_RECORD="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha,name,status --jq '[.conclusion,.headSha,.name,.status] | join("|")')"
-          IFS='|' read -r CONCLUSION ACTUAL_SHA WORKFLOW_NAME RUN_STATUS <<< "$RUN_RECORD"
-          test "$CONCLUSION" = "success"
+          RUN_RECORD="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json headSha,name,status --jq '[.headSha,.name,.status] | join("|")')"
+          IFS='|' read -r ACTUAL_SHA WORKFLOW_NAME RUN_STATUS <<< "$RUN_RECORD"
           test "$ACTUAL_SHA" = "$EXPECTED_SHA"
           test "$WORKFLOW_NAME" = "Windows desktop"
-          test "$RUN_STATUS" = "completed"
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            test "$RUN_ID" = "$GITHUB_RUN_ID"
+            test "$RUN_STATUS" = "in_progress"
+          else
+            CONCLUSION="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json conclusion --jq .conclusion)"
+            test "$CONCLUSION" = "success"
+            test "$RUN_STATUS" = "completed"
+          fi
           echo "SOURCE_SHA=$EXPECTED_SHA" >> "$GITHUB_ENV"
           echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
@@ -124,6 +136,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release
+          sed -i 's/\r$//' SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           python - <<'PY'
           import json
@@ -182,6 +195,8 @@ jobs:
           RELEASE_TITLE: ${{ inputs.release_title }}
         run: |
           set -euo pipefail
+          RELEASE_TAG="${RELEASE_TAG:-v0.1.0}"
+          RELEASE_TITLE="${RELEASE_TITLE:-Myst 0.1.0 — Developer Preview}"
           [[ "$RELEASE_TAG" =~ ^v[0-9A-Za-z][0-9A-Za-z._-]*$ ]]
           test -n "$RELEASE_TITLE"
           gh release create "$RELEASE_TAG" \
@@ -201,6 +216,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
+          RELEASE_TAG="${RELEASE_TAG:-v0.1.0}"
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > release/published.json
           python - <<'PY'
           import json

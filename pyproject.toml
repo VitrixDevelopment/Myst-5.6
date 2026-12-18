@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "myst-local"
 version = "0.1.0"
-description = "A from-scratch, local-first 1B coding and reasoning model and desktop workbench"
+description = "Myst local-first AI workbench with explicit training and verification"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "Apache-2.0"
